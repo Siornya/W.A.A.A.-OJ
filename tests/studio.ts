@@ -260,6 +260,9 @@ try {
 	await checkerSelect.click();
 	await page.getByRole("option", { name: "YES / NO（忽略大小写）" }).click();
 	await section("出题程序");
+	await page.getByRole("combobox", { name: "用途" }).click();
+	await page.getByRole("option", { name: "主标程", exact: true }).click();
+	assert.equal(await page.getByLabel("程序名", { exact: true }).inputValue(), "main.cpp");
 	await page.locator('form:has(input[value="program"]) [name="code"]').fill("int main(){}");
 	await openCases();
 	await page.getByRole("button", { name: "上传单点", exact: true }).click();
@@ -707,16 +710,20 @@ try {
 	const uploadDraft = "/studio/" + (await createDraft());
 	await page.goto(base + uploadDraft + "#programs");
 	const addProgram = page.locator('form:has(input[value="program"])');
+	const filename = addProgram.getByLabel("程序名", { exact: true });
 	for (const answer of [1, 2]) {
+		assert.equal(await filename.inputValue(), "");
+		if (answer === 2) await filename.fill("custom.cpp");
 		await addProgram.getByRole("combobox", { name: "用途" }).click();
 		await page.getByRole("option", { name: "预期错误解", exact: true }).click();
+		assert.equal(await filename.inputValue(), answer === 1 ? "wa.cpp" : "custom.cpp");
 		await addProgram.locator("[name=cpp]").setInputFiles({
 			name: "wrong.cpp",
 			mimeType: "text/plain",
 			buffer: Buffer.from(`#include <cstdio>\nint main(){std::puts("${answer}");}`),
 		});
+		assert.equal(await filename.inputValue(), "wrong.cpp");
 		if (answer === 1) {
-			assert.equal(await addProgram.getByLabel("程序名", { exact: true }).inputValue(), "wrong.cpp");
 			await addProgram.getByLabel("程序名", { exact: true }).fill("wrong.txt");
 			await addProgram.getByRole("button", { name: "加入程序列表" }).click();
 			await page.getByRole("alert").filter({ hasText: "程序名" }).waitFor();

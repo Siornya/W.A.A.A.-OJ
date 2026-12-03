@@ -12,7 +12,7 @@ const props = defineProps<{
 	disabled?: boolean;
 	required?: boolean;
 }>();
-const emit = defineEmits<{ "update:modelValue": [value: string] }>();
+const emit = defineEmits<{ "update:modelValue": [value: string]; select: [value: string] }>();
 const options = computed(() =>
 	props.options.map((item) => (typeof item === "string" ? { value: item, label: item } : item)),
 );
@@ -38,6 +38,7 @@ function change(event: Event) {
 	localValue.value = value;
 	validation.value = "";
 	emit("update:modelValue", value);
+	emit("select", value);
 }
 function invalid() {
 	validation.value = field.value?.validationMessage || "请选择一项";
@@ -107,7 +108,7 @@ function choose(index: number) {
 		field.value.value = option.value;
 		field.value.dispatchEvent(new Event("input", { bubbles: true }));
 		field.value.dispatchEvent(new Event("change", { bubbles: true }));
-	}
+	} else if (option) emit("select", option.value);
 	expanded.value = false;
 }
 function move(offset: number) {

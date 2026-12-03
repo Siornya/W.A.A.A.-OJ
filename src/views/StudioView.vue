@@ -58,7 +58,7 @@ const { root, d, stage, trialReports, busy, dirty, submit, refreshAfterRender, e
 			programRole.value = "main";
 			bundle.value = false;
 			sourceFile.value = undefined;
-			programFilename.value = "main.cpp";
+			programFilename.value = "";
 			customFilename.value = false;
 			bundleEntry.value = "";
 		}
@@ -124,7 +124,7 @@ const referenceSolution = computed(
 	() => !["interactor", "generator", "validator"].includes(programRole.value),
 );
 const sourceFile = ref<File>();
-const programFilename = ref("main.cpp");
+const programFilename = ref("");
 const customFilename = ref(false);
 const bundleEntry = ref("");
 const usingBundle = computed(() => bundle.value && referenceSolution.value);
@@ -135,6 +135,12 @@ const displayedFilename = computed({
 		customFilename.value = true;
 	},
 });
+function fillProgramFilename(role: string) {
+	if (usingBundle.value || programFilename.value.trim()) return;
+	programFilename.value = role.toLowerCase() + ".cpp";
+	customFilename.value = false;
+	editInput();
+}
 function checkSourceFile(event: Event) {
 	const input = event.target as HTMLInputElement;
 	sourceFile.value = input.files?.[0];
@@ -546,6 +552,7 @@ function reportStatus(report?: Pages["studio"]["reports"][number]) {
 								label="用途"
 								name="role"
 								v-model="programRole"
+								@select="fillProgramFilename"
 								:options="Object.entries(roles).map(([value, label]) => ({ value, label }))"
 							/>
 							<label
