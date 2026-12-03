@@ -79,6 +79,29 @@ class JudgeTests(unittest.TestCase):
 		self.assertGreaterEqual(report["cases"][0]["run"]["cpuSeconds"], 0)
 		self.assertGreaterEqual(report["cases"][0]["run"]["memoryKiB"], 0)
 
+	def test_case_groups_and_visibility_flag(self):
+		request = {
+			"mode": "batch", "language": "c", "time": 1, "memory": 64,
+			"source": self.write("g.c", '#include <stdio.h>\nint main(){int x;scanf("%d",&x);printf("%d",x);}'),
+			"checker": self.builtin("lcmp"),
+			"cases": {k: {"input": self.write("g" + k + ".in", k), "answer": self.write("g" + k + ".ans", k)}
+				for k in ["1", "2"]},
+			"policy": self.write("policy.yaml",
+				"evaluation:\n    stop: never\n    groups:\n        small: [1]\n        large: [2]\n"
+				"feedback:\n    showDetails: none")
+		}
+		report = self.execute(request)
+		self.assertEqual(report["verdict"], "AC", report)
+		self.assertEqual(report["showDetails"], "none")
+		self.assertEqual([(p["id"], p["group"]) for p in report["cases"]],
+			[("1", "small"), ("2", "large")])
+		(self.work / "results").rename(self.work / "hidden")
+		request["policy"] = self.write("policy.yaml",
+			"evaluation:\n    stop: never\n    groups:\n        small: [1]\n        large: [2]\n")
+		report = self.execute(request)
+		self.assertEqual(report["showDetails"], "all")
+		self.assertEqual([p["group"] for p in report["cases"]], ["small", "large"])
+
 	def test_timeout_feedback_uses_case_id(self):
 		request = {
 			"mode": "batch", "language": "c", "time": 0.2, "memory": 64,
@@ -87,17 +110,18 @@ class JudgeTests(unittest.TestCase):
 			"cases": {key: {"input": self.write(key + ".in", key), "answer": self.write(key + ".ans", "ok")}
 				for key in ["2", "7", "8"]},
 		}
-		for enabled in [False, True]:
-			with self.subTest(enabled=enabled):
+		for details in ["none", "first-failure", "all"]:
+			with self.subTest(details=details):
 				request["policy"] = self.write("policy.yaml",
-					"evaluation:\n    stop: first-failure\nfeedback:\n    showFailedCase: " + str(enabled).lower())
+					"evaluation:\n    stop: first-failure\nfeedback:\n    showDetails: " + details)
 				report = self.execute(request)
 				self.assertEqual(report["verdict"], "TLE")
-				if enabled:
+				self.assertEqual(report["showDetails"], details)
+				if details == "first-failure":
 					self.assertEqual(report["failedCase"], "7")
 				else:
 					self.assertNotIn("failedCase", report)
-				(self.work / "results").rename(self.work / str(enabled))
+				(self.work / "results").rename(self.work / details)
 
 	def test_interactive(self):
 		interactor = r'''#include "csitest.hpp"
@@ -327,6 +351,14 @@ int main(int argc,char** argv) {
 			job, report, snapshot = work("verify",draft)
 			self.assertTrue(report["passed"], report)
 			self.assertNotIn("authorLibrary", snapshot)
+			self.assertEqual(snapshot["showDetails"], "all")
+			# Flow-style YAML must be parsed by the judge and stored in the snapshot,
+			# so the site never has to re-parse the policy text.
+			flow = json.loads(json.dumps(draft))
+			flow["policy"] = "evaluation:\n    stop: first-failure\nfeedback: { showDetails: first-failure }\n"
+			_, flow_report, flow_snapshot = work("verify",flow)
+			self.assertTrue(flow_report["passed"], flow_report)
+			self.assertEqual(flow_snapshot["showDetails"], "first-failure")
 			problem = db.execute("INSERT INTO problems(rev,draft) VALUES(1,?)",(json.dumps(draft),)).lastrowid
 			version = db.execute("INSERT INTO versions(problem,rev,data,report) VALUES(?,1,?,?)",
 				(problem,json.dumps(snapshot),job)).lastrowid

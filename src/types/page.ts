@@ -27,6 +27,7 @@ type Job = {
 	state: string;
 	version: number;
 	kind: string;
+	caseCount?: number;
 };
 export type ValidatorInsights = {
 	reported: number;
@@ -37,6 +38,16 @@ export type ValidatorInsights = {
 	variables?: string[];
 	markup: { point: string; groups: number; ids?: number[] }[];
 };
+export type CaseResult = {
+	id: string;
+	verdict: string;
+	group?: string;
+	points?: number;
+	cpuSeconds?: number;
+	wallSeconds?: number;
+	memoryKiB?: number;
+};
+export type CaseGroup = { id: string; score: number; maximum: number; eligible: boolean };
 type Result = {
 	insights?: ValidatorInsights;
 	verdict?: string;
@@ -47,6 +58,9 @@ type Result = {
 	output?: string;
 	truncated?: boolean;
 	run?: { cpuSeconds: number; memoryKiB: number };
+	cases?: CaseResult[];
+	groups?: CaseGroup[];
+	caseMetrics?: boolean;
 	rows?: {
 		program: string;
 		point: string;

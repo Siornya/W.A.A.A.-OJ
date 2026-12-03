@@ -8,5 +8,5 @@ export function verdictClass(verdict?: string | null, score?: number | null) {
 }
 
 export function verdictLabel(verdict?: string | null, failedCase?: string | null) {
-	return verdict && failedCase ? `${verdict} #${failedCase}` : verdict;
+	return verdict && failedCase ? `${verdict} on #${failedCase}` : verdict;
 }

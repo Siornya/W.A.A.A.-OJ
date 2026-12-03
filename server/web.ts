@@ -142,7 +142,7 @@ routes.use((req, res, next) => {
 	)
 		return next();
 	const submission = /^\/submit\/(\d+)$/.exec(path);
-	const job = /^\/jobs\/(\d+)$/.exec(path);
+	const job = /^\/jobs\/(\d+)(?:\/(?:state|events))?$/.exec(path);
 	const jobId = submission ? submissionJobId(submission[1]) : job?.[1];
 	if (
 		jobId &&
@@ -1150,6 +1150,67 @@ function performanceSummary(
 	return summary;
 }
 type Metrics = { cpuSeconds: number; memoryKiB: number };
+type ReportedCase = {
+	id: string;
+	verdict: string;
+	group?: string;
+	points?: number;
+	cpuSeconds?: number;
+	wallSeconds?: number;
+	memoryKiB?: number;
+};
+// Only the published feedback fields leave the server: no checker output, messages or inputs.
+type Details = "none" | "first-failure" | "all";
+// Read the judge's answer, falling back to results written before showDetails existed.
+function reportedDetails(raw: { showDetails?: unknown; showCases?: unknown; failedCase?: unknown }): Details {
+	const value = raw.showDetails;
+	if (value === "none" || value === "first-failure" || value === "all") return value;
+	if (raw.showCases === false) return raw.failedCase !== undefined ? "first-failure" : "none";
+	return "all";
+}
+// Prefer the value the judge parsed at verification time; fall back for older snapshots.
+function policyDetails(draft: { showDetails?: unknown; policy?: unknown } | undefined): Details {
+	const parsed = draft?.showDetails;
+	if (parsed === "none" || parsed === "first-failure" || parsed === "all") return parsed;
+	const policy = draft?.policy;
+	if (typeof policy !== "string") return "all";
+	const explicit = /(?:^|[\s,{])showDetails\s*:\s*['"]?(none|first-failure|all)['"]?(?=[\s,}#]|$)/m.exec(
+		policy,
+	);
+	if (explicit) return explicit[1] as Details;
+	if (!/(?:^|[\s,{])showCases\s*:\s*(false|off)\b/i.test(policy)) return "all";
+	return /(?:^|[\s,{])showFailedCase\s*:\s*(true|on)\b/i.test(policy) ? "first-failure" : "none";
+}
+function reportedCases(raw: { cases?: unknown }, metrics: boolean) {
+	if (!Array.isArray(raw.cases)) return undefined;
+	const cases: ReportedCase[] = [];
+	for (const value of raw.cases) {
+		if (!value || typeof value !== "object") continue;
+		const row = value as Record<string, unknown>;
+		const id = typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : "";
+		const verdict = typeof row.verdict === "string" ? row.verdict : "";
+		if (!id || !verdict) continue;
+		const run = row.run as
+			| { cpuSeconds?: unknown; wallSeconds?: unknown; memoryKiB?: unknown }
+			| undefined;
+		const checker = row.checker as { points?: unknown } | undefined;
+		const points = Number(checker?.points);
+		cases.push({
+			id,
+			verdict,
+			...(typeof row.group === "string" && row.group ? { group: row.group } : {}),
+			...(Number.isFinite(points) ? { points } : {}),
+			...(metrics && run
+				? {
+						cpuSeconds: Number(run.cpuSeconds ?? 0),
+						wallSeconds: Number(run.wallSeconds ?? 0),
+						memoryKiB: Number(run.memoryKiB ?? 0),
+					}
+				: {}),
+		});
+	}
+	return cases.length ? cases : undefined;
+}
 routes.get(["/submit/:submission", "/jobs/:jid"], (req, res) => {
 	const uid = logged(res);
 	const id = req.params.submission
@@ -1185,6 +1246,32 @@ routes.get(["/submit/:submission", "/jobs/:jid"], (req, res) => {
 	const raw = JSON.parse(String(result ?? "{}"));
 	delete raw.markupAttempt;
 	const judgement = one("SELECT id FROM judgements WHERE submission_id=? AND current=1", j.id);
+	// Contest submissions stay opaque while the contest runs; the grid returns after it ends.
+	const contestEnd = participation
+		? one("SELECT ends_at FROM contest_settings WHERE contest=?", participation.contest)?.ends_at
+		: undefined;
+	const inRunningContest = typeof contestEnd === "number" && Date.now() / 1000 < Number(contestEnd);
+	// Pending submissions can still show how many test points the bound version has.
+	const pendingCases =
+		!inRunningContest && j.state !== "done" && j.version && j.kind === "submit"
+			? (() => {
+					const version = one("SELECT data FROM versions WHERE id=?", j.version);
+					if (!version) return undefined;
+					try {
+						const draft = JSON.parse(String(version.data));
+						// Only "all" draws the pending grid; none/first-failure stay invisible.
+						if (policyDetails(draft) !== "all") return undefined;
+						const cases = draft?.cases;
+						return cases && typeof cases === "object" ? Object.keys(cases).length : undefined;
+					} catch {
+						return undefined;
+					}
+				})()
+			: undefined;
+	const metricsVisible = !participation || raw.showPerformance === true;
+	// A running contest exposes neither the grid nor the first failing point.
+	const details = inRunningContest ? "none" : reportedDetails(raw);
+	const cases = details === "all" && !isReport ? reportedCases(raw, metricsVisible) : undefined;
 	const r = isReport
 		? raw
 		: {
@@ -1192,8 +1279,13 @@ routes.get(["/submit/:submission", "/jobs/:jid"], (req, res) => {
 					(!participation || raw.showPerformance === true) && {
 						run: performanceSummary(raw.cases),
 					}),
+				...(cases && {
+					cases,
+					caseMetrics: metricsVisible,
+					...(raw.scoring?.groups && { groups: raw.scoring.groups }),
+				}),
 				verdict: raw.verdict,
-				failedCase: raw.failedCase,
+				failedCase: details === "first-failure" ? raw.failedCase : undefined,
 				detail: raw.detail,
 				scoring: raw.scoring && { score: raw.scoring.score, maximum: raw.scoring.maximum },
 			};
@@ -1208,10 +1300,153 @@ routes.get(["/submit/:submission", "/jobs/:jid"], (req, res) => {
 			number: owner?.number,
 			contest: participation?.contest,
 			judgement: judgement?.id,
+			caseCount: pendingCases,
 			canRejudge: !!(j.kind === "submit" && j.state === "done" && j.version && maintain),
 		},
 		r,
 	});
+});
+// Shared by the live status routes: one indexed lookup plus the same access rules as the page.
+function jobForViewer(req: Request, res: Response) {
+	const uid = logged(res);
+	const j =
+		one("SELECT id,user,kind,problem,state FROM jobs WHERE id=?", Number(req.params.jid)) ??
+		reject("无此记录", 404);
+	if (j.kind === "verify" || j.kind === "trial") problem(Number(j.problem), res, true);
+	else if (j.user !== uid) {
+		const participation = one(
+			"SELECT e.contest, EXISTS(SELECT 1 FROM contest_roster r WHERE r.entry=e.id AND r.user=?) AS member FROM contest_jobs cj JOIN contest_entries e ON e.id=cj.entry WHERE cj.job=?",
+			uid,
+			j.id,
+		);
+		if (!(j.kind === "submit" && participation && (participation.member || res.locals.g.user.admin)))
+			reject("只能查看自己的提交", 403);
+	}
+	return j;
+}
+type JobWatcher = (state: string) => void;
+const jobWatchers = new Map<number, Set<JobWatcher>>();
+let jobWatcherTimer: ReturnType<typeof setInterval> | undefined;
+// Long-lived streams are capped so one client cannot pin sockets or the watcher forever.
+const MAX_JOB_STREAMS = 500;
+const MAX_STREAMS_PER_USER = 8;
+const STREAM_LIFETIME = 10 * 60 * 1000;
+let jobStreams = 0;
+const userStreams = new Map<number, number>();
+// One shared query per tick serves every open page, however many pages are waiting.
+function watchJob(id: number, watcher: JobWatcher) {
+	const listeners = jobWatchers.get(id) ?? new Set<JobWatcher>();
+	listeners.add(watcher);
+	jobWatchers.set(id, listeners);
+	if (!jobWatcherTimer) {
+		jobWatcherTimer = setInterval(() => {
+			if (!jobWatchers.size) return;
+			const ids = [...jobWatchers.keys()];
+			const query = `SELECT id,state FROM jobs WHERE id IN (${ids.map(() => "?").join(",")})`;
+			for (const row of all(query, ...ids)) {
+				for (const listener of jobWatchers.get(Number(row.id)) ?? []) listener(String(row.state));
+			}
+		}, 500);
+		(jobWatcherTimer as { unref?: () => void }).unref?.();
+	}
+	return () => {
+		const listeners = jobWatchers.get(id);
+		listeners?.delete(watcher);
+		if (listeners && listeners.size === 0) jobWatchers.delete(id);
+		if (jobWatchers.size === 0 && jobWatcherTimer) {
+			clearInterval(jobWatcherTimer);
+			jobWatcherTimer = undefined;
+		}
+	};
+}
+// Fallback probe for browsers or proxies without EventSource support.
+routes.get("/jobs/:jid/state", (req, res) => {
+	res.set("Cache-Control", "no-store");
+	const j = jobForViewer(req, res);
+	res.json({ state: j.state });
+});
+// Push state changes over one stream so the page reloads the moment the worker is done.
+routes.get("/jobs/:jid/events", (req, res) => {
+	const j = jobForViewer(req, res);
+	const uid = Number(res.locals.g.user.id);
+	if (jobStreams >= MAX_JOB_STREAMS || (userStreams.get(uid) ?? 0) >= MAX_STREAMS_PER_USER) {
+		res.status(503).end();
+		return;
+	}
+	res.set({
+		"Content-Type": "text/event-stream",
+		"Cache-Control": "no-store, no-transform",
+		Connection: "keep-alive",
+		"X-Accel-Buffering": "no",
+	});
+	res.flushHeaders();
+	let closed = false;
+	let detach = () => {};
+	let heartbeat: ReturnType<typeof setInterval> | undefined;
+	let lifetime: ReturnType<typeof setTimeout> | undefined;
+	const cleanup = () => {
+		if (closed) return;
+		closed = true;
+		clearInterval(heartbeat);
+		clearTimeout(lifetime);
+		detach();
+		jobStreams--;
+		const left = (userStreams.get(uid) ?? 1) - 1;
+		if (left > 0) userStreams.set(uid, left);
+		else userStreams.delete(uid);
+	};
+	const send = (state: string) => {
+		if (closed || res.writableEnded || res.destroyed) return;
+		try {
+			res.write(`event: state\ndata: ${JSON.stringify({ state })}\n\n`);
+		} catch {
+			cleanup();
+		}
+	};
+	jobStreams++;
+	userStreams.set(uid, (userStreams.get(uid) ?? 0) + 1);
+	res.on("close", cleanup);
+	res.on("error", cleanup);
+	req.on("close", cleanup);
+	let last = String(j.state);
+	detach = watchJob(Number(j.id), (state) => {
+		if (state === last) return;
+		last = state;
+		send(state);
+		if (state === "done") {
+			cleanup();
+			res.end();
+		}
+	});
+	if (closed) {
+		detach();
+		detach = () => {};
+		return;
+	}
+	send(last);
+	if (closed) return;
+	if (last === "done") {
+		cleanup();
+		res.end();
+		return;
+	}
+	heartbeat = setInterval(() => {
+		if (res.writableEnded || res.destroyed) {
+			cleanup();
+			return;
+		}
+		try {
+			res.write(": keep-alive\n\n");
+		} catch {
+			cleanup();
+		}
+	}, 20000);
+	(heartbeat as { unref?: () => void }).unref?.();
+	lifetime = setTimeout(() => {
+		cleanup();
+		res.end();
+	}, STREAM_LIFETIME);
+	(lifetime as { unref?: () => void }).unref?.();
 });
 routes.get("/jobs/:jid/markup/:point/:group", async (req, res) => {
 	const j =

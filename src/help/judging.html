@@ -179,6 +179,15 @@
 		<code>TLE #7</code>。每次提交沿用其正式题目版本的配置。
 	</p>
 	<p>
+		<code>feedback.showDetails</code> 控制提交结果里暴露多少测试点信息，默认 <code>all</code>。取
+		<code>none</code> 时只显示整题判定；取 <code>first-failure</code> 时额外显示首次失败的测试点编号（如
+		<code>WA #3</code>）；取 <code>all</code> 时逐点显示方块，每个方块写出该点判定（如
+		<code>AC</code>、<code>TLE</code>），悬停或点击可以查看用时、内存和得分，计分题按子任务分组显示。评测进行中只有
+		<code>all</code> 会先按题目测试点数量显示转圈方块，完成后页面自动刷新为结果；比赛进行中的提交一律不显示，赛后恢复。旧的
+		<code>showFailedCase</code> 和 <code>showCases</code> 仍可解析，但新题建议只写
+		<code>showDetails</code>。
+	</p>
+	<p>
 		checker 决定单点结果，评分 YAML 将各点结果换算为整题分数。例如两个点分别 AC、WA，使用默认的 100 分 OI
 		模板（取均值）得 50 分，使用默认的 100 分 IOI 模板（同组取最低分）得 0
 		分。出题人也可以配置多个组、全组通过才得分，以及前置组依赖。

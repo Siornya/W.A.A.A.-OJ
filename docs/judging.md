@@ -22,9 +22,17 @@
 evaluation:
     stop: first-failure
 feedback:
-    showFailedCase: false
+    showDetails: all
     showPerformance: false
 ```
+
+`feedback.showDetails` 控制提交结果里暴露多少测试点信息，默认 `all`：
+
+- `none`：只给整题判定（如 `WA`），不暴露失败点，也不显示评测中的占位方块。
+- `first-failure`：额外给出首次失败的测试点编号（`WA #3`），不显示完整方块。
+- `all`：显示全部测试点的判定方块；评测中先按测试点数量显示转圈方块，完成后自动刷新。
+
+方块直接写出该点判定与运行指标（指标仍受 `showPerformance` 控制），计分题按 `scoring.groups` 的子任务分组显示。比赛进行中的提交一律按 `none` 处理，赛后恢复。旧的 `showFailedCase` 和 `showCases` 仍可解析（分别对应 `first-failure` 和 `all`/`none`），但新题建议只写 `showDetails`。
 
 可选的 `evaluation.testset` 给这一版数据命名，例如 `testset: finals`。名称为 1–128 字节且不能包含控制字符。生成器、输入校验器、checker 和交互器可通过 `csitest::testset()` 读取；未指定时该接口返回 `tests`。其他语言可读取环境变量 `CATSILICIDE_TESTSET`。单点测试和工具专项测试使用当前草稿的配置。正式评测使用提交绑定的版本，选手程序没有这个环境变量。
 
