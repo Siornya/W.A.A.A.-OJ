@@ -19,7 +19,7 @@ const languageOptions = computed(() =>
 const csrf = inject<ComputedRef<string | undefined>>("csrf");
 const method = ref<"editor" | "files">("editor");
 const testing = ref(false);
-const selftest = ref<Pages["job"]["r"]>();
+const selftest = ref<Pages["job"]["r"] & { run?: { cpuSeconds: number; memoryKiB: number } }>();
 const selftestError = ref("");
 let active: AbortController | undefined;
 onBeforeUnmount(() => active?.abort());

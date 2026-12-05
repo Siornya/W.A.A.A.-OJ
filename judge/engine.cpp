@@ -465,7 +465,7 @@ Json judge(const Json& request, const fs::path& root) {
 		policy = waaa::Policy::load(request.at("policy").get<std::string>(), cases);
 	checker.testset = policy.testset;
 	if (task.interactor) task.interactor->testset = policy.testset;
-	result["showPerformance"] = policy.show_performance;
+	result["showDetails"] = waaa::details_name(policy.show_details);
 	result["cases"] = Json::array();
 	std::string verdict = "AC";
 	unsigned index = 0;
@@ -478,7 +478,10 @@ Json judge(const Json& request, const fs::path& root) {
 		throw std::invalid_argument("invalid case order");
 	for (const auto& id : order) {
 		const auto& point = cases.at(id);
+		const auto group = policy.group_for(id);
 		Json row = {{"id", id}};
+		if (!group.empty())
+			row["group"] = group;
 		if (stop) {
 			row["verdict"] = "SKIPPED";
 		} else {
@@ -526,8 +529,9 @@ Json judge(const Json& request, const fs::path& root) {
 		if (result["scoring"]["score"] == result["scoring"]["maximum"])
 			verdict = "AC";
 	}
-	if (policy.show_failed_case && (verdict == "WA" || verdict == "PE" || verdict == "TLE" ||
-								   verdict == "MLE" || verdict == "OLE" || verdict == "RE")) {
+	if (policy.show_details == waaa::Details::first_failure &&
+		(verdict == "WA" || verdict == "PE" || verdict == "TLE" || verdict == "MLE" || verdict == "OLE" ||
+		 verdict == "RE")) {
 		for (const auto& row : result.at("cases")) {
 			if (row.at("verdict") == verdict) {
 				result["failedCase"] = row.at("id");
@@ -783,6 +787,8 @@ Json verify_draft(Json& draft, const fs::path& root, bool trial) {
 			return report(false);
 		}
 	}
+	// The verified snapshot records the parsed visibility so the site never re-parses the YAML.
+	draft["showDetails"] = waaa::details_name(policy.show_details);
 	checker.testset = policy.testset;
 	for (auto& [id, bin] : bins) {
 		const auto& role = programs.at(id).at("role");

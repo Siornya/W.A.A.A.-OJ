@@ -60,6 +60,11 @@ export const secret = tx(() => {
 		db.exec(
 			"ALTER TABLE problem_lists ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1))",
 		);
+	if (!one("SELECT 1 FROM pragma_table_info('contest_settings') WHERE name='show_details'"))
+		db.exec(
+			"ALTER TABLE contest_settings ADD COLUMN show_details TEXT CHECK(show_details IN ('none','first-failure','all'))",
+		);
+	db.exec(readFileSync(new URL("submission-feedback.sql", import.meta.url), "utf8"));
 	db.exec(readFileSync(new URL("contest-messages.sql", import.meta.url), "utf8"));
 	db.exec(readFileSync(new URL("problem-numbering.sql", import.meta.url), "utf8"));
 	// DB MIGRATION：自测仅在当前请求等待 worker 期间占用临时队列。

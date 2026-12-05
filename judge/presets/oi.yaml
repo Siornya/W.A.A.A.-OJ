@@ -7,5 +7,4 @@ scoring:
           method: mean
           cases: "*"
 feedback:
-    showFailedCase: false
-    showPerformance: true
+    showDetails: none

@@ -7,5 +7,4 @@ scoring:
           method: min
           cases: "*"
 feedback:
-    showFailedCase: false
-    showPerformance: true
+    showDetails: all

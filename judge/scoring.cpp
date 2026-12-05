@@ -9,6 +9,17 @@
 namespace waaa {
 using Json = nlohmann::json;
 
+const char* details_name(Details details) {
+	switch (details) {
+	case Details::none:
+		return "none";
+	case Details::first_failure:
+		return "first-failure";
+	default:
+		return "all";
+	}
+}
+
 static void keys(const YAML::Node& map, std::set<std::string> allowed) {
 	if (!map.IsMap())
 		throw std::invalid_argument("expected a YAML mapping");
@@ -79,10 +90,15 @@ Policy Policy::load(const std::filesystem::path& file, const Json& cases) {
 		}
 	}
 	if (auto feedback = root["feedback"]) {
-		keys(feedback, {"showFailedCase", "showPerformance"});
-		if (auto show = feedback["showPerformance"]) policy.show_performance = show.as<bool>();
-		if (auto show = feedback["showFailedCase"])
-			policy.show_failed_case = show.as<bool>();
+		// Accept old keys in stored policies without using them to grant visibility.
+		keys(feedback, {"showDetails", "showFailedCase", "showPerformance", "showCases"});
+		if (auto details = feedback["showDetails"]) {
+			const auto text = details.as<std::string>();
+			if (text == "none") policy.show_details = Details::none;
+			else if (text == "first-failure") policy.show_details = Details::first_failure;
+			else if (text == "all") policy.show_details = Details::all;
+			else throw std::invalid_argument("feedback.showDetails must be none, first-failure or all");
+		}
 	}
 	auto scoring = root["scoring"];
 	if (!scoring)

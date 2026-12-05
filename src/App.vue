@@ -90,7 +90,6 @@ function show(next: Page) {
 	view.value = next;
 	error.value = "";
 	clearTimeout(timer);
-	if (next.page === "job" && next.data.j.state !== "done") timer = setTimeout(load, 1500);
 	if (
 		next.page === "contest" &&
 		(next.data.phase !== "after" || next.data.awaitingResults || next.data.ratingPending)
@@ -300,7 +299,7 @@ onUnmounted(() => {
 			@settings-saved="confirmSettingsSaved"
 		/>
 		<SubmitView v-else-if="view.page === 'submit'" v-bind="view.data" />
-		<JobView v-else-if="view.page === 'job'" v-bind="view.data" />
+		<JobView v-else-if="view.page === 'job'" v-bind="view.data" @finished="load" />
 		<HistoryView v-else-if="view.page === 'history'" v-bind="view.data" />
 	</main>
 </template>

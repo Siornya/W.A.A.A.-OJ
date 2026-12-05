@@ -16,15 +16,22 @@
 
 ## 判定与反馈
 
-普通 ICPC 题可直接载入以下模板。若比赛允许展示正式提交的运行指标，把该题的 `showPerformance` 改为 `true`，重新验题后将这个正式版本用于比赛。
+以下示例在首个失败点停止评测，并公开逐点结果。
 
 ```yaml
 evaluation:
     stop: first-failure
 feedback:
-    showFailedCase: false
-    showPerformance: false
+    showDetails: all
 ```
+
+`feedback.showDetails` 控制提交结果里暴露多少测试点信息，缺省为 `none`：
+
+- `none`：只给整题判定（如 `WA`），不暴露失败点，也不显示评测中的占位方块。
+- `first-failure`：额外给出首次失败的测试点编号（`WA #3`），不显示完整方块。
+- `all`：显示全部测试点的判定方块；评测中先按测试点数量显示转圈方块，完成后自动刷新。
+
+点击方块可查看该点判定和选手程序的 CPU 耗时、实际耗时与内存。多轮题按轮次列出，通信题按角色列出，计分题按 `scoring.groups` 的子任务分组显示。比赛默认跟随提交绑定的题目版本。创建比赛时可选一个反馈级别，在赛中覆盖题目设置，比赛结束即恢复题目版本的设置。旧版本缺少 `showDetails` 时按 `none` 展示。
 
 可选的 `evaluation.testset` 给这一版数据命名，例如 `testset: finals`。名称为 1–128 字节且不能包含控制字符。生成器、输入校验器、checker 和交互器可通过 `csitest::testset()` 读取；未指定时该接口返回 `tests`。其他语言可读取环境变量 `CATSILICIDE_TESTSET`。单点测试和工具专项测试使用当前草稿的配置。正式评测使用提交绑定的版本，选手程序没有这个环境变量。
 

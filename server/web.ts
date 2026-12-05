@@ -1,3 +1,4 @@
+import type { CaseExecution, CaseResult } from "../src/types/page.ts";
 import { personalRating, settleRatings } from "./rating.ts";
 import { open } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -142,7 +143,7 @@ routes.use((req, res, next) => {
 	)
 		return next();
 	const submission = /^\/submit\/(\d+)$/.exec(path);
-	const job = /^\/jobs\/(\d+)$/.exec(path);
+	const job = /^\/jobs\/(\d+)(?:\/(?:state|events))?$/.exec(path);
 	const jobId = submission ? submissionJobId(submission[1]) : job?.[1];
 	if (
 		jobId &&
@@ -338,7 +339,7 @@ function submissionNumber(job: number | bigint) {
 function submissionHistory(uid: number, limit = -1) {
 	return all(
 		`SELECT j.id, j.submission_number AS submissionNumber, p.number AS problem, j.version, j.state, e.contest, strftime('%Y-%m-%dT%H:%M:%SZ', j.created) AS created,
-				json_extract(j.result, '$.verdict') AS verdict, json_extract(j.result, '$.failedCase') AS failedCase, json_extract(j.result, '$.scoring.score') AS score,
+				json_extract(j.result, '$.verdict') AS verdict, (SELECT failedCase FROM submission_feedback WHERE job=j.id) AS failedCase, json_extract(j.result, '$.scoring.score') AS score,
 				coalesce(nullif(json_extract(v.data, '$.' || json_extract(v.data, '$.default') || '.title'), ''),
 					nullif(json_extract(v.data, '$.zh.title'), ''), nullif(json_extract(v.data, '$.en.title'), '')) AS title
 			FROM jobs j JOIN problems p ON p.id=j.problem LEFT JOIN versions v ON v.id=j.version LEFT JOIN contest_jobs cj ON cj.job=j.id LEFT JOIN contest_entries e ON e.id=cj.entry
@@ -431,7 +432,7 @@ routes.get("/problems", (req, res) => {
 			WHEN latest.state='queued' THEN 'Queued'
 			WHEN latest.state='running' THEN 'Running'
 			ELSE json_extract(latest.result,'$.verdict') END AS personal_status,
-		CASE WHEN NOT mine.solved THEN json_extract(latest.result,'$.failedCase') END AS failedCase,
+		CASE WHEN NOT mine.solved THEN (SELECT failedCase FROM submission_feedback WHERE job=latest.id) END AS failedCase,
 		json_extract(latest.result,'$.scoring.score') AS score
 	FROM problems p JOIN versions v ON v.id=p.published LEFT JOIN submissions s ON s.problem=p.id
 	LEFT JOIN mine ON mine.problem=p.id LEFT JOIN jobs latest ON latest.id=mine.latest_id
@@ -600,7 +601,7 @@ routes.get("/studio/:pid", (req, res) => {
 		},
 		d: studioDraft(draftOf(p.draft)),
 		submissions: all(
-			"SELECT id,submission_number AS submissionNumber,state,json_extract(result,'$.verdict') AS verdict, json_extract(result,'$.failedCase') AS failedCase, json_extract(result,'$.scoring.score') AS score, version IS NOT NULL AS material FROM jobs WHERE kind='submit' AND problem=? ORDER BY id DESC LIMIT 30",
+			"SELECT id,submission_number AS submissionNumber,state,json_extract(result,'$.verdict') AS verdict, (SELECT failedCase FROM submission_feedback WHERE job=jobs.id) AS failedCase, json_extract(result,'$.scoring.score') AS score, version IS NOT NULL AS material FROM jobs WHERE kind='submit' AND problem=? ORDER BY id DESC LIMIT 30",
 			p.id,
 		),
 		trialReports: all(
@@ -931,7 +932,7 @@ routes.get(["/p/:pid", "/p/:pid/submit"], (req, res) => {
 			? []
 			: res.locals.g.user
 				? all(
-						`SELECT id, submission_number AS submissionNumber, state, strftime('%Y-%m-%dT%H:%M:%SZ', created) AS created, json_extract(result,'$.verdict') AS verdict, json_extract(result,'$.failedCase') AS failedCase, json_extract(result,'$.scoring.score') AS score FROM jobs
+						`SELECT id, submission_number AS submissionNumber, state, strftime('%Y-%m-%dT%H:%M:%SZ', created) AS created, json_extract(result,'$.verdict') AS verdict, (SELECT failedCase FROM submission_feedback WHERE job=jobs.id) AS failedCase, json_extract(result,'$.scoring.score') AS score FROM jobs
 			WHERE user=? AND problem=? AND kind='submit' ORDER BY id DESC LIMIT 5`,
 						res.locals.g.user.id,
 						p.id,
@@ -1126,30 +1127,49 @@ routes.post(["/submit/:submission/rejudge", "/jobs/:jid/rejudge"], (req, res) =>
 	});
 	res.redirect(303, "/studio/" + pid);
 });
-// Only aggregate contestant executions. Checker, compiler and hidden case details stay private.
-function performanceSummary(
-	cases: { run?: Metrics; roles?: Metrics[]; passes?: { run: Metrics; roles?: Metrics[] }[] }[] | undefined,
-) {
-	let summary: Metrics | undefined;
-	for (const point of cases ?? []) {
-		let cpu = 0,
-			memory = 0,
-			measured = false;
-		for (const pass of point.passes ?? [point]) {
-			if (!pass.run) continue;
-			measured = true;
-			cpu += pass.run.cpuSeconds;
-			for (const r of pass.roles ?? [pass.run]) memory = Math.max(memory, r.memoryKiB);
+type JudgeExecution = Pick<CaseExecution, "status" | "cpuSeconds" | "wallSeconds" | "memoryKiB">;
+type JudgePass = { number?: number; verdict?: string; run?: JudgeExecution; roles?: JudgeExecution[] };
+
+function caseExecutions(point: JudgePass & { passes?: JudgePass[] }) {
+	const executions: CaseExecution[] = [];
+	for (const pass of point.passes ?? [point]) {
+		const runs = pass.roles?.length ? pass.roles : pass.run ? [pass.run] : [];
+		for (const [index, run] of runs.entries()) {
+			executions.push({
+				pass: pass.number,
+				verdict: pass.number === undefined ? undefined : pass.verdict,
+				role: pass.roles?.length ? index : undefined,
+				status: pass.roles?.length ? run.status : undefined,
+				cpuSeconds: run.cpuSeconds,
+				wallSeconds: run.wallSeconds,
+				memoryKiB: run.memoryKiB,
+			});
 		}
-		if (measured)
-			summary = {
-				cpuSeconds: Math.max(summary?.cpuSeconds ?? 0, cpu),
-				memoryKiB: Math.max(summary?.memoryKiB ?? 0, memory),
-			};
 	}
-	return summary;
+	return executions.length ? executions : undefined;
 }
-type Metrics = { cpuSeconds: number; memoryKiB: number };
+// Only the published feedback fields leave the server: no checker output, messages or inputs.
+function reportedCases(raw: { cases?: unknown }) {
+	if (!Array.isArray(raw.cases)) return undefined;
+	const cases: CaseResult[] = [];
+	for (const value of raw.cases) {
+		if (!value || typeof value !== "object") continue;
+		const row = value as Record<string, unknown>;
+		const id = typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : "";
+		const verdict = typeof row.verdict === "string" ? row.verdict : "";
+		if (!id || !verdict) continue;
+		const checker = row.checker as { points?: unknown } | undefined;
+		const points = Number(checker?.points);
+		cases.push({
+			id,
+			verdict,
+			...(typeof row.group === "string" && row.group ? { group: row.group } : {}),
+			...(Number.isFinite(points) ? { points } : {}),
+			executions: caseExecutions(row),
+		});
+	}
+	return cases.length ? cases : undefined;
+}
 routes.get(["/submit/:submission", "/jobs/:jid"], (req, res) => {
 	const uid = logged(res);
 	const id = req.params.submission
@@ -1185,15 +1205,25 @@ routes.get(["/submit/:submission", "/jobs/:jid"], (req, res) => {
 	const raw = JSON.parse(String(result ?? "{}"));
 	delete raw.markupAttempt;
 	const judgement = one("SELECT id FROM judgements WHERE submission_id=? AND current=1", j.id);
+	const feedback = isReport
+		? undefined
+		: one("SELECT details,failedCase FROM submission_feedback WHERE job=?", j.id);
+	const details = feedback?.details;
+	const pendingCases =
+		details === "all" && j.state !== "done"
+			? one("SELECT count(*) AS n FROM versions v,json_each(v.data,'$.cases') WHERE v.id=?", j.version)
+					?.n
+			: undefined;
+	const cases = details === "all" && !isReport ? reportedCases(raw) : undefined;
 	const r = isReport
 		? raw
 		: {
-				...(j.kind === "submit" &&
-					(!participation || raw.showPerformance === true) && {
-						run: performanceSummary(raw.cases),
-					}),
+				...(cases && {
+					cases,
+					...(raw.scoring?.groups && { groups: raw.scoring.groups }),
+				}),
 				verdict: raw.verdict,
-				failedCase: raw.failedCase,
+				failedCase: feedback?.failedCase ?? undefined,
 				detail: raw.detail,
 				scoring: raw.scoring && { score: raw.scoring.score, maximum: raw.scoring.maximum },
 			};
@@ -1208,10 +1238,153 @@ routes.get(["/submit/:submission", "/jobs/:jid"], (req, res) => {
 			number: owner?.number,
 			contest: participation?.contest,
 			judgement: judgement?.id,
+			caseCount: pendingCases,
 			canRejudge: !!(j.kind === "submit" && j.state === "done" && j.version && maintain),
 		},
 		r,
 	});
+});
+// Shared by the live status routes: one indexed lookup plus the same access rules as the page.
+function jobForViewer(req: Request, res: Response) {
+	const uid = logged(res);
+	const j =
+		one("SELECT id,user,kind,problem,state FROM jobs WHERE id=?", Number(req.params.jid)) ??
+		reject("无此记录", 404);
+	if (j.kind === "verify" || j.kind === "trial") problem(Number(j.problem), res, true);
+	else if (j.user !== uid) {
+		const participation = one(
+			"SELECT e.contest, EXISTS(SELECT 1 FROM contest_roster r WHERE r.entry=e.id AND r.user=?) AS member FROM contest_jobs cj JOIN contest_entries e ON e.id=cj.entry WHERE cj.job=?",
+			uid,
+			j.id,
+		);
+		if (!(j.kind === "submit" && participation && (participation.member || res.locals.g.user.admin)))
+			reject("只能查看自己的提交", 403);
+	}
+	return j;
+}
+type JobWatcher = (state: string) => void;
+const jobWatchers = new Map<number, Set<JobWatcher>>();
+let jobWatcherTimer: ReturnType<typeof setInterval> | undefined;
+// Long-lived streams are capped so one client cannot pin sockets or the watcher forever.
+const MAX_JOB_STREAMS = 500;
+const MAX_STREAMS_PER_USER = 8;
+const STREAM_LIFETIME = 10 * 60 * 1000;
+let jobStreams = 0;
+const userStreams = new Map<number, number>();
+// One shared query per tick serves every open page, however many pages are waiting.
+function watchJob(id: number, watcher: JobWatcher) {
+	const listeners = jobWatchers.get(id) ?? new Set<JobWatcher>();
+	listeners.add(watcher);
+	jobWatchers.set(id, listeners);
+	if (!jobWatcherTimer) {
+		jobWatcherTimer = setInterval(() => {
+			if (!jobWatchers.size) return;
+			const ids = [...jobWatchers.keys()];
+			const query = `SELECT id,state FROM jobs WHERE id IN (${ids.map(() => "?").join(",")})`;
+			for (const row of all(query, ...ids)) {
+				for (const listener of jobWatchers.get(Number(row.id)) ?? []) listener(String(row.state));
+			}
+		}, 500);
+		(jobWatcherTimer as { unref?: () => void }).unref?.();
+	}
+	return () => {
+		const listeners = jobWatchers.get(id);
+		listeners?.delete(watcher);
+		if (listeners && listeners.size === 0) jobWatchers.delete(id);
+		if (jobWatchers.size === 0 && jobWatcherTimer) {
+			clearInterval(jobWatcherTimer);
+			jobWatcherTimer = undefined;
+		}
+	};
+}
+// Fallback probe for browsers or proxies without EventSource support.
+routes.get("/jobs/:jid/state", (req, res) => {
+	res.set("Cache-Control", "no-store");
+	const j = jobForViewer(req, res);
+	res.json({ state: j.state });
+});
+// Push state changes over one stream so the page reloads the moment the worker is done.
+routes.get("/jobs/:jid/events", (req, res) => {
+	const j = jobForViewer(req, res);
+	const uid = Number(res.locals.g.user.id);
+	if (jobStreams >= MAX_JOB_STREAMS || (userStreams.get(uid) ?? 0) >= MAX_STREAMS_PER_USER) {
+		res.status(503).end();
+		return;
+	}
+	res.set({
+		"Content-Type": "text/event-stream",
+		"Cache-Control": "no-store, no-transform",
+		Connection: "keep-alive",
+		"X-Accel-Buffering": "no",
+	});
+	res.flushHeaders();
+	let closed = false;
+	let detach = () => {};
+	let heartbeat: ReturnType<typeof setInterval> | undefined;
+	let lifetime: ReturnType<typeof setTimeout> | undefined;
+	const cleanup = () => {
+		if (closed) return;
+		closed = true;
+		clearInterval(heartbeat);
+		clearTimeout(lifetime);
+		detach();
+		jobStreams--;
+		const left = (userStreams.get(uid) ?? 1) - 1;
+		if (left > 0) userStreams.set(uid, left);
+		else userStreams.delete(uid);
+	};
+	const send = (state: string) => {
+		if (closed || res.writableEnded || res.destroyed) return;
+		try {
+			res.write(`event: state\ndata: ${JSON.stringify({ state })}\n\n`);
+		} catch {
+			cleanup();
+		}
+	};
+	jobStreams++;
+	userStreams.set(uid, (userStreams.get(uid) ?? 0) + 1);
+	res.on("close", cleanup);
+	res.on("error", cleanup);
+	req.on("close", cleanup);
+	let last = String(j.state);
+	detach = watchJob(Number(j.id), (state) => {
+		if (state === last) return;
+		last = state;
+		send(state);
+		if (state === "done") {
+			cleanup();
+			res.end();
+		}
+	});
+	if (closed) {
+		detach();
+		detach = () => {};
+		return;
+	}
+	send(last);
+	if (closed) return;
+	if (last === "done") {
+		cleanup();
+		res.end();
+		return;
+	}
+	heartbeat = setInterval(() => {
+		if (res.writableEnded || res.destroyed) {
+			cleanup();
+			return;
+		}
+		try {
+			res.write(": keep-alive\n\n");
+		} catch {
+			cleanup();
+		}
+	}, 20000);
+	(heartbeat as { unref?: () => void }).unref?.();
+	lifetime = setTimeout(() => {
+		cleanup();
+		res.end();
+	}, STREAM_LIFETIME);
+	(lifetime as { unref?: () => void }).unref?.();
 });
 routes.get("/jobs/:jid/markup/:point/:group", async (req, res) => {
 	const j =

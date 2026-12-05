@@ -410,7 +410,7 @@ int main(int argc, char** argv) {
 	await author.get(trial + "/markup/1/1", 410);
 	const measured = await report(player, submission);
 	assert.equal(measured.verdict, "AC");
-	assert.ok(measured.run && measured.run.memoryKiB >= 0 && measured.run.cpuSeconds >= 0);
+	assert.ok(!("run" in measured));
 	assert.equal((await report(player, wa)).verdict, "WA");
 	// Publish v2 without the zero case. Old records must still describe v1.
 	await draft("program", {
@@ -532,7 +532,7 @@ int main(int argc, char** argv) {
 		allow_python3: "on",
 		policy: readFileSync("judge/presets/oi.yaml", "utf8")
 			.replace("stop: never", "stop: never\n    testset: qualifier")
-			.replace("showFailedCase: false", "showFailedCase: true"),
+			.replace(/showDetails: \w+/, "showDetails: first-failure"),
 	});
 	await draft("program", {
 		role: "interactor",
