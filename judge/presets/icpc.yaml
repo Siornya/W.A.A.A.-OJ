@@ -2,4 +2,3 @@ evaluation:
     stop: first-failure
 feedback:
     showDetails: none
-    showPerformance: true

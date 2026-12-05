@@ -115,7 +115,8 @@ CREATE TABLE list_problems(
 CREATE TABLE contest_settings(
 	contest INTEGER PRIMARY KEY REFERENCES contests, ends_at INTEGER NOT NULL, freeze_minutes INTEGER NOT NULL,
 	external_open INTEGER NOT NULL DEFAULT 0 CHECK(external_open IN (0,1)),
-	released INTEGER NOT NULL DEFAULT 0 CHECK(released IN (0,1)));
+	released INTEGER NOT NULL DEFAULT 0 CHECK(released IN (0,1)),
+	show_details TEXT CHECK(show_details IN ('none','first-failure','all')));
 CREATE TABLE contest_problems(
 	contest INTEGER NOT NULL REFERENCES contests, problem INTEGER NOT NULL REFERENCES problems,
 	version INTEGER NOT NULL REFERENCES versions, position INTEGER NOT NULL,

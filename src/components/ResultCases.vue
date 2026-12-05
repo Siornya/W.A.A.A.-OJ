@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { verdictClass } from "../verdict.ts";
-import type { CaseGroup, CaseResult } from "../types/page.ts";
+import type { CaseExecution, CaseGroup, CaseResult } from "../types/page.ts";
 
 const props = defineProps<{
 	cases?: CaseResult[];
@@ -13,7 +13,6 @@ const props = defineProps<{
 const selected = ref("");
 const caseList = computed(() => props.cases ?? []);
 const selectedCase = computed(() => caseList.value.find((point) => point.id === selected.value));
-const passed = computed(() => caseList.value.filter((point) => point.verdict === "AC").length);
 const pendingCount = computed(() => Math.max(1, props.count ?? 10));
 const pendingLabel = computed(() => (props.state === "queued" ? "排队中" : "评测中"));
 // Keep the judge's own ordering; group only when the policy assigned subtasks.
@@ -32,14 +31,20 @@ const sections = computed(() => {
 	}));
 });
 function verdictText(point: CaseResult) {
+	if (point.verdict === "POINTS" && point.points !== undefined) return String(point.points);
 	return point.verdict === "SKIPPED" ? "未运行" : point.verdict;
 }
+function executionLabel(run: CaseExecution) {
+	const parts: string[] = [];
+	if (run.pass !== undefined) parts.push("第 " + run.pass + " 轮", run.verdict ?? "");
+	if (run.role !== undefined) parts.push("角色 " + run.role, run.status ?? "");
+	if (run.cpuSeconds !== undefined) parts.push("CPU " + Math.round(run.cpuSeconds * 1000) + " ms");
+	if (run.wallSeconds !== undefined) parts.push("实际耗时 " + Math.round(run.wallSeconds * 1000) + " ms");
+	if (run.memoryKiB !== undefined) parts.push("内存 " + run.memoryKiB + " KiB");
+	return parts.filter(Boolean).join(" · ");
+}
 function label(point: CaseResult) {
-	const parts = ["测试点 " + point.id, verdictText(point)];
-	if (point.cpuSeconds !== undefined) parts.push("用时 " + Math.round(point.cpuSeconds * 1000) + " ms");
-	if (point.memoryKiB !== undefined) parts.push("内存 " + point.memoryKiB + " KiB");
-	if (point.points !== undefined) parts.push("得分 " + point.points);
-	return parts.join("，");
+	return "测试点 " + point.id + " · " + verdictText(point);
 }
 </script>
 
@@ -61,10 +66,7 @@ function label(point: CaseResult) {
 			</ol>
 		</template>
 		<template v-else>
-			<h3>
-				测试点
-				<span class="muted">{{ passed }} / {{ caseList.length }} 通过</span>
-			</h3>
+			<h3>测试点</h3>
 			<div v-for="section in sections" :key="section.id" class="case-section">
 				<p v-if="section.id" class="case-section-head">
 					<span>子任务 {{ section.id }}</span>
@@ -80,7 +82,9 @@ function label(point: CaseResult) {
 								{ current: point.id === selected },
 							]"
 							:aria-label="label(point)"
-							:title="label(point)"
+							:title="
+								[label(point), ...(point.executions ?? []).map(executionLabel)].join('\n')
+							"
 							@click="selected = point.id"
 						>
 							{{ verdictText(point) }}
@@ -88,14 +92,12 @@ function label(point: CaseResult) {
 					</li>
 				</ol>
 			</div>
-			<p v-if="selectedCase" class="case-readout" role="status">
-				测试点 {{ selectedCase.id }} · {{ verdictText(selectedCase) }}
-				<template v-if="selectedCase.cpuSeconds !== undefined">
-					· 用时 {{ Math.round(selectedCase.cpuSeconds * 1000) }} ms · 内存
-					{{ selectedCase.memoryKiB }} KiB
-				</template>
-				<template v-if="selectedCase.points !== undefined">· 得分 {{ selectedCase.points }}</template>
-			</p>
+			<div v-if="selectedCase" class="case-readout" role="status">
+				{{ label(selectedCase) }}
+				<div v-for="(run, index) in selectedCase.executions" :key="index">
+					{{ executionLabel(run) }}
+				</div>
+			</div>
 		</template>
 	</section>
 </template>

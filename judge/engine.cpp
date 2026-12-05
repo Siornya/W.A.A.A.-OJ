@@ -465,7 +465,6 @@ Json judge(const Json& request, const fs::path& root) {
 		policy = waaa::Policy::load(request.at("policy").get<std::string>(), cases);
 	checker.testset = policy.testset;
 	if (task.interactor) task.interactor->testset = policy.testset;
-	result["showPerformance"] = policy.show_performance;
 	result["showDetails"] = waaa::details_name(policy.show_details);
 	result["cases"] = Json::array();
 	std::string verdict = "AC";

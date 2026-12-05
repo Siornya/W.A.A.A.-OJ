@@ -158,6 +158,7 @@ try {
 	await author.post("contests", contest, "denied");
 	await admin.post("contests", contest, 400);
 	await admin.post("contests", { ...contest, externalOpen: "other" }, 400);
+	await admin.post("contests", { ...contest, externalOpen: "0", showDetails: "invalid" }, 400);
 	await admin.post("contests", { ...contest, externalOpen: "1", rated: "1" });
 	await admin.post("contests", { ...contest, name: "内部训练", studioIds: "1", externalOpen: "0" });
 	assert.deepEqual(
@@ -309,7 +310,8 @@ try {
 		assert.equal(problems.find((p: { id: number }) => p.id === 1001)?.solved, solved);
 	}
 	assert.equal(practiceResult.j.contest, undefined);
-	assert.ok(practiceResult.r.run.memoryKiB > 0 && practiceResult.r.run.cpuSeconds >= 0);
+	assert.equal(practiceResult.r.run, undefined);
+	assert.equal(practiceResult.r.cases, undefined);
 	for (const actor of [author, outsider, guest])
 		await actor.post("p/1001/access", { externalOpen: "0", difficulty: "困难", tags: "数学" }, "denied");
 	await admin.post("p/1001/access", { externalOpen: "0", difficulty: "未知", tags: "数学" }, 400);
@@ -431,7 +433,7 @@ try {
 		zh: { title: "报名测试", body: "测试" },
 		cases: { "1": { source: "upload", in: "5", out: "5" } },
 		publicFiles: [{ name: "guide.txt", digest }],
-		policy: "evaluation:\n    stop: first-failure\nfeedback:\n    showPerformance: true",
+		policy: "evaluation:\n    stop: first-failure\nfeedback:\n    showPerformance: false",
 	};
 	const data = JSON.stringify({ ...registeredVersion, authorToolchain: "waaa-author-1" });
 	const report = run(
@@ -449,6 +451,7 @@ try {
 		externalOpen: "0",
 		studioIds: "1",
 		moderated: "1",
+		showDetails: "all",
 	});
 	const cid = Number(moderated.split("/").at(-1)),
 		path = moderated.slice(1),
@@ -475,17 +478,39 @@ try {
 	const id = (await solo.get(submitted.slice(1))).j.id;
 	assert.equal(await (await solo.http.get(download)).text(), "比赛手册");
 	finishJob(id, "WA");
-	const performance = (await solo.get(submitted.slice(1))).r.run;
-	assert.ok(performance.memoryKiB > 0 && performance.cpuSeconds >= 0);
-	const metrics = { cpuSeconds: 0.25, memoryKiB: 2048 };
-	for (const show of [false, true]) {
-		run(
-			"UPDATE jobs SET state='done',result=? WHERE id=?",
-			JSON.stringify({ verdict: "AC", cases: [{ run: metrics }], showPerformance: show }),
-			id,
-		);
-		assert.deepEqual((await solo.get(submitted.slice(1))).r.run, show ? metrics : undefined);
-	}
+	const result = (await solo.get(submitted.slice(1))).r;
+	assert.equal(result.run, undefined);
+	const [execution] = result.cases[0].executions;
+	assert.ok(execution.memoryKiB > 0 && execution.cpuSeconds >= 0);
+	// An older multi-round communication report includes a redundant final run and private judge data.
+	const role = (cpuSeconds: number, memoryKiB: number) => ({ cpuSeconds, memoryKiB, status: "OK" });
+	const rounds = [
+		{ number: 1, verdict: "AC", roles: [role(0.25, 1024), role(0.5, 2048)] },
+		{ number: 2, verdict: "WA", roles: [role(0.75, 512), role(1, 4096)] },
+	];
+	run(
+		"UPDATE jobs SET result=? WHERE id=?",
+		JSON.stringify({
+			verdict: "WA",
+			showPerformance: false,
+			cases: [
+				{
+					id: "1",
+					verdict: "WA",
+					run: role(1.75, 4096),
+					passes: rounds.map((round) => ({ ...round, checker: { message: "private" } })),
+				},
+			],
+		}),
+		id,
+	);
+	const [point] = (await solo.get(submitted.slice(1))).r.cases;
+	assert.deepEqual(point.executions, [
+		{ pass: 1, role: 0, verdict: "AC", status: "OK", cpuSeconds: 0.25, memoryKiB: 1024 },
+		{ pass: 1, role: 1, verdict: "AC", status: "OK", cpuSeconds: 0.5, memoryKiB: 2048 },
+		{ pass: 2, role: 0, verdict: "WA", status: "OK", cpuSeconds: 0.75, memoryKiB: 512 },
+		{ pass: 2, role: 1, verdict: "WA", status: "OK", cpuSeconds: 1, memoryKiB: 4096 },
+	]);
 	await admin.post(manage + "/" + entry.id, { action: "cancel" });
 	await solo.post("p/1000?contest=" + cid, { version: pv, code: "int main(){}" }, "denied");
 	assert.equal((await solo.get(path)).mine.status, "cancelled");
@@ -493,6 +518,75 @@ try {
 	assert.equal((await solo.get(path)).standings.length, 0);
 	assert.equal((await solo.get(submitted.slice(1))).j.contest, cid);
 	console.log("PASS 报名审批、取消、报名表权限、榜单与指标可见性");
+	// The same judged submission must follow the contest while live and its bound version after end.
+	for (const [override, problemDetails, live, after] of [
+		["", "first-failure", "first-failure", "first-failure"],
+		["none", "all", "none", "all"],
+		["all", "none", "all", "none"],
+		["first-failure", "", "first-failure", "none"],
+	]) {
+		const snapshot = JSON.stringify({
+			...registeredVersion,
+			authorToolchain: "waaa-author-1",
+			...(problemDetails && { showDetails: problemDetails }),
+			policy: registeredVersion.policy + (problemDetails ? "\n    showDetails: " + problemDetails : ""),
+		});
+		const reportId = run(
+			"INSERT INTO jobs(kind,problem,user,rev,payload,state,verified) VALUES('verify',1,2,21,?,'done',?)",
+			snapshot,
+			snapshot,
+		).lastInsertRowid;
+		const version = Number(
+			run("INSERT INTO versions(problem,rev,data,report) VALUES(1,21,?,?)", snapshot, reportId)
+				.lastInsertRowid,
+		);
+		run("UPDATE problems SET published=? WHERE id=1", version);
+		const contestPath = (
+			await admin.post("contests", {
+				...contest,
+				studioIds: "1",
+				externalOpen: "0",
+				showDetails: override,
+			})
+		).slice(1);
+		const contestId = Number(contestPath.split("/").at(-1));
+		run("UPDATE problems SET published=1 WHERE id=1");
+		await solo.post(contestPath + "/register", {});
+		run("UPDATE contests SET starts_at=unixepoch()-60 WHERE id=?", contestId);
+		const resultPath = (
+			await solo.post("p/1000?contest=" + contestId, {
+				version,
+				language: "c",
+				code: "int main(){}",
+			})
+		).slice(1);
+		const pending = (await solo.get(resultPath)).j;
+		assert.equal(pending.caseCount, live === "all" ? 1 : undefined);
+		finishJob(pending.id, "WA");
+		async function checkFeedback(expected: string) {
+			const label = expected === "first-failure" ? "1" : null;
+			const { r } = await solo.get(resultPath);
+			assert.equal(r.failedCase, label ?? undefined);
+			assert.deepEqual(
+				r.cases?.map((point: { verdict: string }) => point.verdict),
+				expected === "all" ? ["WA"] : undefined,
+			);
+			assert.equal((await solo.get(contestPath)).jobs[0].failedCase, label);
+			assert.equal((await solo.get("history")).jobs[0].failedCase, label);
+			assert.equal((await solo.get("p/1000")).recent[0].failedCase, label);
+		}
+		await checkFeedback(live);
+		if (!problemDetails) {
+			// Historical result with a saved label but no visibility fields.
+			run(
+				"UPDATE jobs SET result=json_set(json_remove(result,'$.showDetails'),'$.failedCase','1') WHERE id=?",
+				pending.id,
+			);
+		}
+		run("UPDATE contest_settings SET ends_at=unixepoch() WHERE contest=?", contestId);
+		await checkFeedback(after);
+	}
+	console.log("PASS 比赛四种反馈选择、等待状态、赛后恢复绑定版本、旧提交缺省隐藏");
 	console.log("队伍、报名互斥、私有题单、比赛提交流程、封榜与赛后发布通过");
 } finally {
 	for (const session of sessions) await session.dispose();

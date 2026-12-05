@@ -174,18 +174,12 @@
 		读取当前点的组名，对未分组的点取得空串。
 	</p>
 	<p>
-		题目 YAML 的 <code>feedback.showFailedCase</code> 控制是否显示失败测试点，默认关闭。
-		设为 <code>true</code> 时，WA、PE、TLE、MLE、OLE、RE 会附上按评测顺序首个产生该判定的测试点编号，例如
-		<code>TLE #7</code>。每次提交沿用其正式题目版本的配置。
-	</p>
-	<p>
-		<code>feedback.showDetails</code> 控制提交结果里暴露多少测试点信息，默认 <code>all</code>。取
+		<code>feedback.showDetails</code> 控制提交结果里暴露多少测试点信息，缺省为 <code>none</code>。取
 		<code>none</code> 时只显示整题判定；取 <code>first-failure</code> 时额外显示首次失败的测试点编号（如
 		<code>WA #3</code>）；取 <code>all</code> 时逐点显示方块，每个方块写出该点判定（如
 		<code>AC</code>、<code>TLE</code>），悬停或点击可以查看用时、内存和得分，计分题按子任务分组显示。评测进行中只有
-		<code>all</code> 会先按题目测试点数量显示转圈方块，完成后页面自动刷新为结果；比赛进行中的提交一律不显示，赛后恢复。旧的
-		<code>showFailedCase</code> 和 <code>showCases</code> 仍可解析，但新题建议只写
-		<code>showDetails</code>。
+		<code>all</code> 会先按题目测试点数量显示转圈方块，完成后页面自动刷新为结果。比赛默认跟随题目，也可在创建时选择赛中反馈级别。
+		比赛结束后恢复提交绑定的题目版本的设置，旧版本缺少 <code>showDetails</code> 时按 <code>none</code> 展示。
 	</p>
 	<p>
 		checker 决定单点结果，评分 YAML 将各点结果换算为整题分数。例如两个点分别 AC、WA，使用默认的 100 分 OI
@@ -209,9 +203,8 @@
 	</p>
 
 	<p>
-		题库练习的正式代码提交显示实际运行过的测试点中的最大 CPU 耗时和峰值内存。比赛由该题锁定版本的
-		<code>feedback.showPerformance</code> 控制。ICPC 模板默认关闭，显式设为
-		<code>true</code> 后显示。编译失败或未执行选手程序时没有运行指标。
+		点击测试点可查看选手程序的 CPU 耗时、实际耗时和内存。多轮题按轮次展示，通信题按角色展示。
+		编译失败、跳过的测试点和提交答案题没有选手程序运行指标。
 	</p>
 	<h2 id="replay">重评与复现</h2>
 	<p>

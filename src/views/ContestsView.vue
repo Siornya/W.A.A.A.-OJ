@@ -55,6 +55,16 @@ const phaseName = { before: "报名中", live: "进行中", after: "已结束" }
 				<input type="hidden" name="externalOpen" :value="externalOpen ? '1' : '0'" />
 				<label><input type="checkbox" name="moderated" value="1" /> 需要报名审核</label>
 				<label><input type="checkbox" name="rated" value="1" checked /> 计入 Rating</label>
+				<AppSelect
+					name="showDetails"
+					label="赛中测试点反馈"
+					:options="[
+						{ value: '', label: '跟随题目' },
+						{ value: 'none', label: '隐藏测试点' },
+						{ value: 'first-failure', label: '显示首个失败点' },
+						{ value: 'all', label: '显示全部测试点' },
+					]"
+				/>
 				<div class="activity-times">
 					<label>开始时间<input type="datetime-local" v-model="start" required /></label>
 					<label>结束时间<input type="datetime-local" v-model="end" required /></label>

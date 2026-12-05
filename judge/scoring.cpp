@@ -90,22 +90,14 @@ Policy Policy::load(const std::filesystem::path& file, const Json& cases) {
 		}
 	}
 	if (auto feedback = root["feedback"]) {
+		// Accept old keys in stored policies without using them to grant visibility.
 		keys(feedback, {"showDetails", "showFailedCase", "showPerformance", "showCases"});
-		if (auto show = feedback["showPerformance"]) policy.show_performance = show.as<bool>();
 		if (auto details = feedback["showDetails"]) {
 			const auto text = details.as<std::string>();
 			if (text == "none") policy.show_details = Details::none;
 			else if (text == "first-failure") policy.show_details = Details::first_failure;
 			else if (text == "all") policy.show_details = Details::all;
 			else throw std::invalid_argument("feedback.showDetails must be none, first-failure or all");
-		} else {
-			// Legacy spelling: showCases/showFailedCase still parse, but new policies use showDetails.
-			const auto cases = feedback["showCases"];
-			const auto failed = feedback["showFailedCase"];
-			const bool show_cases = cases ? cases.as<bool>() : true;
-			const bool show_failed = failed ? failed.as<bool>() : false;
-			policy.show_details =
-				show_cases ? Details::all : (show_failed ? Details::first_failure : Details::none);
 		}
 	}
 	auto scoring = root["scoring"];

@@ -60,21 +60,21 @@ class JudgeTests(unittest.TestCase):
 		report = self.execute(request)
 		self.assertEqual(report["verdict"], "WA", report)
 		self.assertNotIn("failedCase",report)
-		self.assertFalse(report["showPerformance"])
+		self.assertNotIn("showPerformance", report)
 		self.assertEqual([(p["id"], p["verdict"]) for p in report["cases"]],
 			[("a", "AC"), ("b", "WA"), ("c", "SKIPPED")])
 
 
-	def test_numeric_order_and_contest_performance_override(self):
+	def test_numeric_order_and_legacy_performance_flag(self):
 		request = {
 			"mode": "batch", "language": "c", "time": 1, "memory": 64,
 			"source": self.write("s.c", "int main(){}"),
 			"checker": self.builtin("lcmp"), "caseOrder": ["2","10"],
 			"cases": {k: {"input": self.write(k+".in",""), "answer": self.write(k+".ans","1")} for k in ["10","2"]},
-			"policy": self.write("policy.yaml","evaluation:\n    stop: first-failure\nfeedback:\n    showPerformance: true")
+			"policy": self.write("policy.yaml","evaluation:\n    stop: first-failure\nfeedback:\n    showPerformance: false")
 		}
 		report = self.execute(request)
-		self.assertTrue(report["showPerformance"])
+		self.assertNotIn("showPerformance", report)
 		self.assertEqual([(p["id"],p["verdict"]) for p in report["cases"]],[("2","WA"),("10","SKIPPED")])
 		self.assertGreaterEqual(report["cases"][0]["run"]["cpuSeconds"], 0)
 		self.assertGreaterEqual(report["cases"][0]["run"]["memoryKiB"], 0)
@@ -99,8 +99,12 @@ class JudgeTests(unittest.TestCase):
 		request["policy"] = self.write("policy.yaml",
 			"evaluation:\n    stop: never\n    groups:\n        small: [1]\n        large: [2]\n")
 		report = self.execute(request)
-		self.assertEqual(report["showDetails"], "all")
+		self.assertEqual(report["showDetails"], "none")
 		self.assertEqual([p["group"] for p in report["cases"]], ["small", "large"])
+		(self.work / "results").rename(self.work / "no-feedback")
+		request["policy"] = self.write("policy.yaml",
+			"evaluation: {stop: never}\nfeedback: {showCases: true, showFailedCase: true}")
+		self.assertEqual(self.execute(request)["showDetails"], "none")
 
 	def test_timeout_feedback_uses_case_id(self):
 		request = {
@@ -351,7 +355,7 @@ int main(int argc,char** argv) {
 			job, report, snapshot = work("verify",draft)
 			self.assertTrue(report["passed"], report)
 			self.assertNotIn("authorLibrary", snapshot)
-			self.assertEqual(snapshot["showDetails"], "all")
+			self.assertEqual(snapshot["showDetails"], "none")
 			# Flow-style YAML must be parsed by the judge and stored in the snapshot,
 			# so the site never has to re-parse the policy text.
 			flow = json.loads(json.dumps(draft))

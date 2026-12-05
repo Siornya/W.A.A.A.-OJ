@@ -1,3 +1,4 @@
+import type { CaseExecution, CaseResult } from "../src/types/page.ts";
 import { personalRating, settleRatings } from "./rating.ts";
 import { open } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -338,7 +339,7 @@ function submissionNumber(job: number | bigint) {
 function submissionHistory(uid: number, limit = -1) {
 	return all(
 		`SELECT j.id, j.submission_number AS submissionNumber, p.number AS problem, j.version, j.state, e.contest, strftime('%Y-%m-%dT%H:%M:%SZ', j.created) AS created,
-				json_extract(j.result, '$.verdict') AS verdict, json_extract(j.result, '$.failedCase') AS failedCase, json_extract(j.result, '$.scoring.score') AS score,
+				json_extract(j.result, '$.verdict') AS verdict, (SELECT failedCase FROM submission_feedback WHERE job=j.id) AS failedCase, json_extract(j.result, '$.scoring.score') AS score,
 				coalesce(nullif(json_extract(v.data, '$.' || json_extract(v.data, '$.default') || '.title'), ''),
 					nullif(json_extract(v.data, '$.zh.title'), ''), nullif(json_extract(v.data, '$.en.title'), '')) AS title
 			FROM jobs j JOIN problems p ON p.id=j.problem LEFT JOIN versions v ON v.id=j.version LEFT JOIN contest_jobs cj ON cj.job=j.id LEFT JOIN contest_entries e ON e.id=cj.entry
@@ -431,7 +432,7 @@ routes.get("/problems", (req, res) => {
 			WHEN latest.state='queued' THEN 'Queued'
 			WHEN latest.state='running' THEN 'Running'
 			ELSE json_extract(latest.result,'$.verdict') END AS personal_status,
-		CASE WHEN NOT mine.solved THEN json_extract(latest.result,'$.failedCase') END AS failedCase,
+		CASE WHEN NOT mine.solved THEN (SELECT failedCase FROM submission_feedback WHERE job=latest.id) END AS failedCase,
 		json_extract(latest.result,'$.scoring.score') AS score
 	FROM problems p JOIN versions v ON v.id=p.published LEFT JOIN submissions s ON s.problem=p.id
 	LEFT JOIN mine ON mine.problem=p.id LEFT JOIN jobs latest ON latest.id=mine.latest_id
@@ -600,7 +601,7 @@ routes.get("/studio/:pid", (req, res) => {
 		},
 		d: studioDraft(draftOf(p.draft)),
 		submissions: all(
-			"SELECT id,submission_number AS submissionNumber,state,json_extract(result,'$.verdict') AS verdict, json_extract(result,'$.failedCase') AS failedCase, json_extract(result,'$.scoring.score') AS score, version IS NOT NULL AS material FROM jobs WHERE kind='submit' AND problem=? ORDER BY id DESC LIMIT 30",
+			"SELECT id,submission_number AS submissionNumber,state,json_extract(result,'$.verdict') AS verdict, (SELECT failedCase FROM submission_feedback WHERE job=jobs.id) AS failedCase, json_extract(result,'$.scoring.score') AS score, version IS NOT NULL AS material FROM jobs WHERE kind='submit' AND problem=? ORDER BY id DESC LIMIT 30",
 			p.id,
 		),
 		trialReports: all(
@@ -931,7 +932,7 @@ routes.get(["/p/:pid", "/p/:pid/submit"], (req, res) => {
 			? []
 			: res.locals.g.user
 				? all(
-						`SELECT id, submission_number AS submissionNumber, state, strftime('%Y-%m-%dT%H:%M:%SZ', created) AS created, json_extract(result,'$.verdict') AS verdict, json_extract(result,'$.failedCase') AS failedCase, json_extract(result,'$.scoring.score') AS score FROM jobs
+						`SELECT id, submission_number AS submissionNumber, state, strftime('%Y-%m-%dT%H:%M:%SZ', created) AS created, json_extract(result,'$.verdict') AS verdict, (SELECT failedCase FROM submission_feedback WHERE job=jobs.id) AS failedCase, json_extract(result,'$.scoring.score') AS score FROM jobs
 			WHERE user=? AND problem=? AND kind='submit' ORDER BY id DESC LIMIT 5`,
 						res.locals.g.user.id,
 						p.id,
@@ -1126,73 +1127,37 @@ routes.post(["/submit/:submission/rejudge", "/jobs/:jid/rejudge"], (req, res) =>
 	});
 	res.redirect(303, "/studio/" + pid);
 });
-// Only aggregate contestant executions. Checker, compiler and hidden case details stay private.
-function performanceSummary(
-	cases: { run?: Metrics; roles?: Metrics[]; passes?: { run: Metrics; roles?: Metrics[] }[] }[] | undefined,
-) {
-	let summary: Metrics | undefined;
-	for (const point of cases ?? []) {
-		let cpu = 0,
-			memory = 0,
-			measured = false;
-		for (const pass of point.passes ?? [point]) {
-			if (!pass.run) continue;
-			measured = true;
-			cpu += pass.run.cpuSeconds;
-			for (const r of pass.roles ?? [pass.run]) memory = Math.max(memory, r.memoryKiB);
+type JudgeExecution = Pick<CaseExecution, "status" | "cpuSeconds" | "wallSeconds" | "memoryKiB">;
+type JudgePass = { number?: number; verdict?: string; run?: JudgeExecution; roles?: JudgeExecution[] };
+
+function caseExecutions(point: JudgePass & { passes?: JudgePass[] }) {
+	const executions: CaseExecution[] = [];
+	for (const pass of point.passes ?? [point]) {
+		const runs = pass.roles?.length ? pass.roles : pass.run ? [pass.run] : [];
+		for (const [index, run] of runs.entries()) {
+			executions.push({
+				pass: pass.number,
+				verdict: pass.number === undefined ? undefined : pass.verdict,
+				role: pass.roles?.length ? index : undefined,
+				status: pass.roles?.length ? run.status : undefined,
+				cpuSeconds: run.cpuSeconds,
+				wallSeconds: run.wallSeconds,
+				memoryKiB: run.memoryKiB,
+			});
 		}
-		if (measured)
-			summary = {
-				cpuSeconds: Math.max(summary?.cpuSeconds ?? 0, cpu),
-				memoryKiB: Math.max(summary?.memoryKiB ?? 0, memory),
-			};
 	}
-	return summary;
+	return executions.length ? executions : undefined;
 }
-type Metrics = { cpuSeconds: number; memoryKiB: number };
-type ReportedCase = {
-	id: string;
-	verdict: string;
-	group?: string;
-	points?: number;
-	cpuSeconds?: number;
-	wallSeconds?: number;
-	memoryKiB?: number;
-};
 // Only the published feedback fields leave the server: no checker output, messages or inputs.
-type Details = "none" | "first-failure" | "all";
-// Read the judge's answer, falling back to results written before showDetails existed.
-function reportedDetails(raw: { showDetails?: unknown; showCases?: unknown; failedCase?: unknown }): Details {
-	const value = raw.showDetails;
-	if (value === "none" || value === "first-failure" || value === "all") return value;
-	if (raw.showCases === false) return raw.failedCase !== undefined ? "first-failure" : "none";
-	return "all";
-}
-// Prefer the value the judge parsed at verification time; fall back for older snapshots.
-function policyDetails(draft: { showDetails?: unknown; policy?: unknown } | undefined): Details {
-	const parsed = draft?.showDetails;
-	if (parsed === "none" || parsed === "first-failure" || parsed === "all") return parsed;
-	const policy = draft?.policy;
-	if (typeof policy !== "string") return "all";
-	const explicit = /(?:^|[\s,{])showDetails\s*:\s*['"]?(none|first-failure|all)['"]?(?=[\s,}#]|$)/m.exec(
-		policy,
-	);
-	if (explicit) return explicit[1] as Details;
-	if (!/(?:^|[\s,{])showCases\s*:\s*(false|off)\b/i.test(policy)) return "all";
-	return /(?:^|[\s,{])showFailedCase\s*:\s*(true|on)\b/i.test(policy) ? "first-failure" : "none";
-}
-function reportedCases(raw: { cases?: unknown }, metrics: boolean) {
+function reportedCases(raw: { cases?: unknown }) {
 	if (!Array.isArray(raw.cases)) return undefined;
-	const cases: ReportedCase[] = [];
+	const cases: CaseResult[] = [];
 	for (const value of raw.cases) {
 		if (!value || typeof value !== "object") continue;
 		const row = value as Record<string, unknown>;
 		const id = typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : "";
 		const verdict = typeof row.verdict === "string" ? row.verdict : "";
 		if (!id || !verdict) continue;
-		const run = row.run as
-			| { cpuSeconds?: unknown; wallSeconds?: unknown; memoryKiB?: unknown }
-			| undefined;
 		const checker = row.checker as { points?: unknown } | undefined;
 		const points = Number(checker?.points);
 		cases.push({
@@ -1200,13 +1165,7 @@ function reportedCases(raw: { cases?: unknown }, metrics: boolean) {
 			verdict,
 			...(typeof row.group === "string" && row.group ? { group: row.group } : {}),
 			...(Number.isFinite(points) ? { points } : {}),
-			...(metrics && run
-				? {
-						cpuSeconds: Number(run.cpuSeconds ?? 0),
-						wallSeconds: Number(run.wallSeconds ?? 0),
-						memoryKiB: Number(run.memoryKiB ?? 0),
-					}
-				: {}),
+			executions: caseExecutions(row),
 		});
 	}
 	return cases.length ? cases : undefined;
@@ -1246,46 +1205,25 @@ routes.get(["/submit/:submission", "/jobs/:jid"], (req, res) => {
 	const raw = JSON.parse(String(result ?? "{}"));
 	delete raw.markupAttempt;
 	const judgement = one("SELECT id FROM judgements WHERE submission_id=? AND current=1", j.id);
-	// Contest submissions stay opaque while the contest runs; the grid returns after it ends.
-	const contestEnd = participation
-		? one("SELECT ends_at FROM contest_settings WHERE contest=?", participation.contest)?.ends_at
-		: undefined;
-	const inRunningContest = typeof contestEnd === "number" && Date.now() / 1000 < Number(contestEnd);
-	// Pending submissions can still show how many test points the bound version has.
+	const feedback = isReport
+		? undefined
+		: one("SELECT details,failedCase FROM submission_feedback WHERE job=?", j.id);
+	const details = feedback?.details;
 	const pendingCases =
-		!inRunningContest && j.state !== "done" && j.version && j.kind === "submit"
-			? (() => {
-					const version = one("SELECT data FROM versions WHERE id=?", j.version);
-					if (!version) return undefined;
-					try {
-						const draft = JSON.parse(String(version.data));
-						// Only "all" draws the pending grid; none/first-failure stay invisible.
-						if (policyDetails(draft) !== "all") return undefined;
-						const cases = draft?.cases;
-						return cases && typeof cases === "object" ? Object.keys(cases).length : undefined;
-					} catch {
-						return undefined;
-					}
-				})()
+		details === "all" && j.state !== "done"
+			? one("SELECT count(*) AS n FROM versions v,json_each(v.data,'$.cases') WHERE v.id=?", j.version)
+					?.n
 			: undefined;
-	const metricsVisible = !participation || raw.showPerformance === true;
-	// A running contest exposes neither the grid nor the first failing point.
-	const details = inRunningContest ? "none" : reportedDetails(raw);
-	const cases = details === "all" && !isReport ? reportedCases(raw, metricsVisible) : undefined;
+	const cases = details === "all" && !isReport ? reportedCases(raw) : undefined;
 	const r = isReport
 		? raw
 		: {
-				...(j.kind === "submit" &&
-					(!participation || raw.showPerformance === true) && {
-						run: performanceSummary(raw.cases),
-					}),
 				...(cases && {
 					cases,
-					caseMetrics: metricsVisible,
 					...(raw.scoring?.groups && { groups: raw.scoring.groups }),
 				}),
 				verdict: raw.verdict,
-				failedCase: details === "first-failure" ? raw.failedCase : undefined,
+				failedCase: feedback?.failedCase ?? undefined,
 				detail: raw.detail,
 				scoring: raw.scoring && { score: raw.scoring.score, maximum: raw.scoring.maximum },
 			};

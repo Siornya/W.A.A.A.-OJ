@@ -158,6 +158,8 @@ contests.post("/contests", (req, res) => {
 		minutes * 60 > end - start
 	)
 		reject("请检查比赛时间和封榜时长");
+	const details = req.body.showDetails ?? "";
+	if (!["", "none", "first-failure", "all"].includes(details)) reject("比赛测试点反馈选项无效");
 	const selected = problemNumbers(req.body.studioIds ?? req.body.problems);
 	const id = tx(() => {
 		// The picker uses stable studio IDs so it can select unnumbered drafts.
@@ -179,11 +181,12 @@ contests.post("/contests", (req, res) => {
 			run("INSERT INTO contests(name,starts_at) VALUES(?,?)", title(name), start).lastInsertRowid,
 		);
 		run(
-			"INSERT INTO contest_settings(contest,ends_at,freeze_minutes,external_open) VALUES(?,?,?,?)",
+			"INSERT INTO contest_settings(contest,ends_at,freeze_minutes,external_open,show_details) VALUES(?,?,?,?,?)",
 			cid,
 			end,
 			minutes,
 			accessValue(req.body.externalOpen),
+			details || null,
 		);
 		if (accessValue(req.body.moderated ?? "0")) run("INSERT INTO moderated_contests VALUES(?)", cid);
 		const rated = req.body.rated ?? "0";
@@ -447,7 +450,7 @@ contests.get("/contests/:cid", (req, res) => {
 		jobs:
 			admin || mine
 				? all(
-						`SELECT j.id,j.submission_number AS submissionNumber,p.number AS problem,u.name,j.state,unixepoch(j.created)-? AS elapsedSeconds,json_extract(j.result,'$.verdict') AS verdict,json_extract(j.result,'$.failedCase') AS failedCase,json_extract(j.result,'$.scoring.score') AS score FROM contest_jobs cj JOIN jobs j ON j.id=cj.job JOIN problems p ON p.id=j.problem JOIN users u ON u.id=j.user
+						`SELECT j.id,j.submission_number AS submissionNumber,p.number AS problem,u.name,j.state,unixepoch(j.created)-? AS elapsedSeconds,json_extract(j.result,'$.verdict') AS verdict,(SELECT failedCase FROM submission_feedback WHERE job=j.id) AS failedCase,json_extract(j.result,'$.scoring.score') AS score FROM contest_jobs cj JOIN jobs j ON j.id=cj.job JOIN problems p ON p.id=j.problem JOIN users u ON u.id=j.user
 			JOIN contest_entries entry ON entry.id=cj.entry
 			WHERE entry.contest=? AND (? OR cj.entry=?) AND j.kind='submit' ORDER BY j.id DESC`,
 						e.start,

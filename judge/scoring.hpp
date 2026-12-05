@@ -22,8 +22,7 @@ const char* details_name(Details details);
 struct Policy {
 	std::string testset;
 	bool stop_on_failure = true;
-	Details show_details = Details::all;
-	bool show_performance = false;
+	Details show_details = Details::none;
 	double raw_maximum = 1;
 	std::vector<Group> groups;
 	std::map<std::string, std::string> case_groups;
