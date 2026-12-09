@@ -17,14 +17,16 @@ jobs:
             - uses: actions/checkout@v6
             - uses: voidzero-dev/setup-vp@v1.22.0
               with:
-                  node-version-file: .node-version
+                  node-version: "26"
             - run: vp install --frozen-lockfile
             - run: vp fmt
             - run: vp run verify
-            - name: Build CatSilicide
+            - name: Build CatSilicide and the presentation service
               run: |
                   sudo apt-get update
-                  sudo apt-get install -y libsqlite3-dev nlohmann-json3-dev libyaml-cpp-dev
+                  sudo apt-get install -y libsqlite3-dev nlohmann-json3-dev libyaml-cpp-dev libicu-dev libcurl4-openssl-dev
+                  cmake -S presentation -B presentation/build -DCMAKE_BUILD_TYPE=Release
+                  cmake --build presentation/build --parallel 2
                   cmake -S judge -B judge/build -DCMAKE_BUILD_TYPE=Release
                   cmake --build judge/build --parallel 2
                   ctest --test-dir judge/build --output-on-failure

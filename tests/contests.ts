@@ -158,6 +158,7 @@ try {
 	await author.post("contests", contest, "denied");
 	await admin.post("contests", contest, 400);
 	await admin.post("contests", { ...contest, externalOpen: "other" }, 400);
+	await admin.post("contests", { ...contest, externalOpen: "1", unfreezeAt: contest.ends - 1 }, 400);
 	await admin.post("contests", { ...contest, externalOpen: "0", showDetails: "invalid" }, 400);
 	await admin.post("contests", { ...contest, externalOpen: "1", rated: "1" });
 	await admin.post("contests", { ...contest, name: "内部训练", studioIds: "1", externalOpen: "0" });
@@ -278,6 +279,10 @@ try {
 	assert.equal(c.awaitingResults, true);
 	assert.equal((await member.get("profile")).contests[0].place, null);
 	finishJob(answerJob, "AC");
+	assert.equal((await guest.get("contests/1")).frozen, true);
+	assert.equal((await member.get("profile")).rating, 1500);
+	assert.equal((await member.get("profile")).contests[0].place, null);
+	await admin.post("contests/1/unfreeze", {});
 	c = await guest.get("contests/1");
 	assert.equal(c.awaitingResults, false);
 	assert.equal(c.phase, "after");
@@ -380,6 +385,7 @@ try {
 		);
 		run("INSERT INTO contest_jobs VALUES(?,?)", j.lastInsertRowid, teams[index].id);
 	}
+	await admin.post("contests/3/unfreeze", {});
 	const tied = await cap.get("contests/3");
 	assert.equal(tied.standings[0].place, 1);
 	assert.equal(tied.standings[1].place, 1);

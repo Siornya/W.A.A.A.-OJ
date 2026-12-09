@@ -18,7 +18,15 @@ test("空目录首次建库，重启保留数据，格式不符时拒绝启动",
 		try {
 			const secret = db.prepare("SELECT secret FROM settings").get();
 			db.exec("INSERT INTO users(name,password) VALUES('member','hash')");
+			db.exec(`ALTER TABLE contest_settings DROP COLUMN unfreeze_at;
+				INSERT INTO contests VALUES(1,'归档比赛',1),(2,'进行中的比赛',unixepoch()-100);
+				INSERT INTO contest_settings(contest,ends_at,freeze_minutes,external_open)
+				VALUES(1,100,1,1),(2,unixepoch()+60,1,1)`);
 			expect(start().status).toBe(0);
+			expect(db.prepare("SELECT unfreeze_at FROM contest_settings ORDER BY contest").all()).toEqual([
+				{ unfreeze_at: 100 },
+				{ unfreeze_at: null },
+			]);
 			expect(db.prepare("SELECT secret FROM settings").all()).toEqual([secret]);
 			for (const version of [0, 2]) {
 				db.exec("PRAGMA user_version=" + version);

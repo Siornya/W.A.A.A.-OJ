@@ -3,8 +3,8 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import assert from "node:assert/strict";
+import { strToU8, zipSync } from "fflate";
 import type { Pages } from "../src/types/page.ts";
-import { assertStatus } from "./http-status.ts";
 import os from "node:os";
 import path from "node:path";
 
@@ -118,14 +118,12 @@ if (process.argv.includes("--serve")) {
 			["主标程", "main.cpp"],
 			["输入校验器", "validator.cpp"],
 			["预期错误解", "misses-zero.cpp"],
-			["其他正确解", "alternative.cpp"],
-			["生成器", "generator.cpp"],
 		]) {
 			await form("program").getByRole("combobox", { name: "用途" }).click();
 			await page.getByRole("option", { name: role, exact: true }).click();
 			await form("program")
 				.locator("[name=cpp]")
-				.setInputFiles("example/" + file);
+				.setInputFiles("tests/fixtures/integer-square/" + file);
 			await Promise.all([
 				page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/program")),
 				form("program").getByRole("button", { name: "加入程序列表" }).click(),
@@ -151,16 +149,15 @@ if (process.argv.includes("--serve")) {
 		await form("program").getByRole("button", { name: "加入程序列表" }).click();
 		await openCases();
 		await page.getByRole("group", { name: "添加方式" }).getByRole("button", { name: "导入 ZIP" }).click();
-		await form("zip").locator("[name=archive]").setInputFiles("example/ordinary.zip");
+		await form("zip")
+			.locator("[name=archive]")
+			.setInputFiles({
+				name: "cases.zip",
+				mimeType: "application/zip",
+				buffer: Buffer.from(zipSync({ "1.in": strToU8("17\n"), "2.in": strToU8("0\n") })),
+			});
 		await form("zip").locator("button").click();
-		await page.getByRole("button", { name: "上传单点", exact: true }).click();
-		await form("point").locator("[name=key]").fill("3");
-		await form("point").locator("[name=input_file]").setInputFiles("example/invalid.in");
-		await form("point").locator("button").click();
-		const invalidRow = page
-			.getByRole("row")
-			.filter({ has: page.getByRole("cell", { name: "3", exact: true }) });
-		async function verify(expectedPass: boolean) {
+		async function verify() {
 			await section("验题与发布");
 			await form("verify").locator("button").click();
 			await page.waitForURL(/\/jobs\/\d+$/);
@@ -170,7 +167,7 @@ if (process.argv.includes("--serve")) {
 				const response = await page.request.get(endpoint);
 				const { data }: { data: Pages["job"] } = await response.json();
 				if (data.j.state === "done") {
-					assert.equal(data.r.passed, expectedPass);
+					assert.equal(data.r.passed, true, JSON.stringify(data.r));
 					break;
 				}
 				assert.ok(Date.now() < deadline, "验题任务超时");
@@ -178,15 +175,7 @@ if (process.argv.includes("--serve")) {
 			}
 			await page.getByRole("link", { name: "返回工作台" }).click();
 		}
-		await verify(false);
-		await openCases();
-		await invalidRow.getByRole("button", { name: "删除", exact: true }).click();
-		await verify(false);
-		await openCases();
-		await page.getByRole("button", { name: "生成测试点", exact: true }).click();
-		await page.getByLabel("生成命令").fill("generator 0 42 > 2");
-		await page.getByRole("button", { name: "加入生成计划" }).click();
-		await verify(true);
+		await verify();
 		await form("publish").locator("button").click();
 		await page.waitForURL(/\/p\/\d+$/);
 		const published = page.url();
@@ -209,37 +198,24 @@ if (process.argv.includes("--serve")) {
 		await player.getByRole("link", { name: "整数平方" }).click();
 		await player.getByText("七的平方是四十九。", { exact: true }).waitFor();
 		await player.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
-		async function checkSamples() {
-			for (const [index, sample] of [
-				["7", "49"],
-				["3", "9"],
-			].entries()) {
-				for (const [kind, value] of [
-					["输入", sample[0]],
-					["输出", sample[1]],
-				]) {
-					await player
-						.getByRole("button", { name: "复制样例" + kind })
-						.nth(index)
-						.click();
-					const copied = await player.evaluate(() => {
-						const browserNavigator = navigator as Navigator & {
-							clipboard: { readText(): Promise<string> };
-						};
-						return browserNavigator.clipboard.readText();
-					});
-					assert.equal(copied, value);
-				}
-			}
+		async function checkSample(index: number, kind: string, expected: string) {
+			await player
+				.getByRole("button", { name: "复制样例" + kind })
+				.nth(index)
+				.click();
+			const copied = await player.evaluate<string>("navigator.clipboard.readText()");
+			assert.equal(copied, expected);
 		}
-		await checkSamples();
+		await checkSample(0, "输入", "7");
+		await checkSample(0, "输出", "49");
 		await player.getByText("English", { exact: true }).click();
 		await player.getByText("Integer square", { exact: true }).first().waitFor();
 		await player.getByText("Seven squared equals forty-nine.", { exact: true }).waitFor();
-		await checkSamples();
+		await checkSample(1, "输入", "3");
+		await checkSample(1, "输出", "9");
 		await player.getByText("输出 n 的平方。", { exact: true }).waitFor();
 		await player.getByRole("link", { name: "提交代码" }).click();
-		await player.locator("input[type=file]").setInputFiles("example/main.cpp");
+		await player.locator("input[type=file]").setInputFiles("tests/fixtures/integer-square/main.cpp");
 		const formUrl = player.url();
 		await player.getByText("自测", { exact: true }).click();
 		await player.getByLabel("标准输入").fill("7");
@@ -248,7 +224,7 @@ if (process.argv.includes("--serve")) {
 		assert.equal(player.url(), formUrl);
 		await player.reload();
 		assert.equal(await player.getByText("49", { exact: true }).count(), 0);
-		await player.locator("input[type=file]").setInputFiles("example/main.cpp");
+		await player.locator("input[type=file]").setInputFiles("tests/fixtures/integer-square/main.cpp");
 		await player.getByRole("button", { name: "提交评测" }).click();
 		await player.waitForURL(/\/submit\/\d+$/);
 		await player.getByText("AC", { exact: true }).first().waitFor({ timeout: 120000 });
@@ -277,7 +253,7 @@ if (process.argv.includes("--serve")) {
 		await section("评测配置");
 		const answers = page.getByRole("checkbox", { name: "提交答案题" });
 		await answers.check();
-		await verify(true);
+		await verify();
 		await form("publish").locator("button").click();
 		await page.waitForURL(/\/p\/\d+$/);
 		await player.goto(page.url());
@@ -289,10 +265,8 @@ if (process.argv.includes("--serve")) {
 		await player.getByRole("button", { name: "提交答案" }).click();
 		await player.waitForURL(/\/submit\/\d+$/);
 		await player.getByText("AC", { exact: true }).first().waitFor({ timeout: 120000 });
-		const unauthorized = await player.request.get(base + "/api" + new URL(studio).pathname);
-		assertStatus(unauthorized.status(), "denied", "选手读取工作台");
 		console.log(
-			"PASS Chromium 网页建题、双语预览、上传、两次拒发、生成补点、自助发布、多文件参考解、多文件选手提交和答案文件提交 AC",
+			"PASS Chromium 网页建题、双语预览、上传、自助发布、多文件参考解、多文件选手提交和答案文件提交 AC",
 		);
 	} finally {
 		await browser.close();

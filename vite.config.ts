@@ -3,6 +3,7 @@ import vue from "@vitejs/plugin-vue";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
+const apiOrigin = "http://127.0.0.1:" + (process.env.PORT || "8080");
 export default defineConfig({
 	plugins: [vue()],
 	server: {
@@ -12,16 +13,21 @@ export default defineConfig({
 				root + "index.html",
 				root + "src",
 				root + "shared/sample.ts",
+				root + "shared/standings.ts",
 				root + "shared/problem.ts",
 				root + "shared/account.ts",
 				root + "public",
 				root + "node_modules",
 			],
 		},
-		proxy: { "/api": "http://127.0.0.1:" + (process.env.PORT || "8080") },
+		proxy: { "/api": apiOrigin, "/icpc/api": apiOrigin },
 	},
 	test: { root, include: ["tests/**/*.test.ts"] },
-	build: { minify: "oxc" },
+	build: {
+		minify: "oxc",
+		manifest: true,
+		rolldownOptions: { input: { site: root + "index.html", presentation: root + "presentation.html" } },
+	},
 	run: {
 		// Server processes, database writes and live sandbox runs must execute on every invocation.
 		cache: false,

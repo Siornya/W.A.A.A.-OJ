@@ -35,16 +35,16 @@
 
 ## 用 C++ 编写输入校验器
 
-出题工作台选择「输入校验器」后，可上传直接包含 `"csitest.hpp"` 的 C++20 源文件。独立使用时复制整个 `csitest/include/` 目录。仓库的 [A+B 校验器](../example/a-plus-b/validator.cpp) 是一份可直接上传的示例。
+出题工作台选择「输入校验器」后，可上传直接包含 `"csitest.hpp"` 的 C++20 源文件。独立使用时复制整个 `csitest/include/` 目录。站内「帮助 → csitest 使用指南 → 必要文件」给出了完整的 A+B 输入校验器。
 
 在 `csitest::validate` 的回调中，用 `in.integer("n", min, max)` 读取整数并检查闭区间，返回值可用于后续约束。类型由上下界决定，例如 `0LL` 和 `10000000000LL` 会读取 `long long`。整数采用十进制，禁止前导加号、前导零和负零。用 `space()` 读取一个空格，`newline()` 默认只读取 LF，`optional_newline()` 允许省略一次换行，`require(condition, message)` 检查数据之间的关系。回调结束时自动检查文件结尾。非法输入返回 1，并在标准错误中给出行号和列号，整数错误还包含字段名。
 
 如题目也接受 Windows 换行，在校验回调开始时调用 `in.allow_crlf();`。`newline()`、`optional_newline()`、`line()` 和按换行分隔的 `sequence` 都遵守该设置。开启后 LF、CRLF 均可，单独的 CR 仍会被拒绝。显式调用 `skip_whitespace()` 会跳过任意 ASCII 空白，需要严格检查换行位置时请使用上述换行接口。
 
-在仓库根目录编译并运行 A+B 校验器。
+将帮助页中的 A+B 校验器保存为仓库根目录下的 `validator.cpp`，编译后用一组合法输入运行。
 
 ```sh
-c++ -std=c++20 -I csitest/include example/a-plus-b/validator.cpp -o /tmp/ab-validator
+c++ -std=c++20 -I csitest/include validator.cpp -o /tmp/ab-validator
 printf '1 2\n' | /tmp/ab-validator
 ```
 
@@ -137,7 +137,7 @@ csitest::write_test(3, [&](auto& file) { file << n + 2 << '\n'; });
 
 ## 复现「整数平方」
 
-[example](../example) 包含这道题的全部 C++ 源码、单点文件和 ZIP。下表可手动执行，也有自动验收脚本。
+先按站内「帮助 → csitest 使用指南 → 练习：整数平方」准备程序和测试点，再按下表核对每一步的结果。
 
 | 步骤 | 网页操作                                                                                                                                                            | 应观察到的结果                                                                                                                      |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |

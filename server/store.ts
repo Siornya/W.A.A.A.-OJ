@@ -8,8 +8,8 @@ export const home = path.resolve(process.env.OJ_HOME || "instance");
 mkdirSync(home, { recursive: true, mode: 0o700 });
 export const db = new DatabaseSync(path.join(home, "oj.sqlite"));
 db.exec("PRAGMA busy_timeout=15000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;");
-export function tx<T>(work: () => T): T {
-	db.exec("BEGIN IMMEDIATE");
+export function tx<T>(work: () => T, mode: "read" | "write" = "write"): T {
+	db.exec(mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE");
 	try {
 		const value = work();
 		db.exec("COMMIT");
@@ -64,8 +64,15 @@ export const secret = tx(() => {
 		db.exec(
 			"ALTER TABLE contest_settings ADD COLUMN show_details TEXT CHECK(show_details IN ('none','first-failure','all'))",
 		);
+	// 已按旧规则公布的比赛保留历史成绩。
+	if (!one("SELECT 1 FROM pragma_table_info('contest_settings') WHERE name='unfreeze_at'"))
+		db.exec(`ALTER TABLE contest_settings ADD COLUMN unfreeze_at INTEGER;
+			UPDATE contest_settings SET unfreeze_at=ends_at WHERE ends_at<=unixepoch() AND freeze_minutes>0`);
 	db.exec(readFileSync(new URL("submission-feedback.sql", import.meta.url), "utf8"));
 	db.exec(readFileSync(new URL("contest-messages.sql", import.meta.url), "utf8"));
+	db.exec(`CREATE TABLE IF NOT EXISTS presentation_events(
+		contest INTEGER NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
+		seq INTEGER NOT NULL, event TEXT NOT NULL, PRIMARY KEY(contest,seq)) WITHOUT ROWID`);
 	db.exec(readFileSync(new URL("problem-numbering.sql", import.meta.url), "utf8"));
 	// DB MIGRATION：自测仅在当前请求等待 worker 期间占用临时队列。
 	db.exec(`CREATE TABLE IF NOT EXISTS selftests(

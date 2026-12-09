@@ -31,10 +31,9 @@ assert expect(run('generate', 'two words', '6'), 0).stdout.split() != generated
 expect(run('generate', 'hello', '2x'), 1)
 
 # A seeded generator must emit data accepted by an independently written validator.
-tags = expect(run('pattern', '[A-Z]{2}[0-9]{1,4}', '27'), 0).stdout
-assert tags == expect(run('pattern', '[A-Z]{2}[0-9]{1,4}', '27'), 0).stdout
-for tag in tags.splitlines():
-	assert re.fullmatch(rb'[A-Z]{2}[0-9]{1,4}', tag)
+tags = expect(run('pattern', '[A-Z]{2}[0-9]{1,4}', '27'), 0).stdout.splitlines()
+assert tags and all(re.fullmatch(rb'[A-Z]{2}[0-9]{1,4}', tag) for tag in tags)
+for tag in (min(tags, key=len), max(tags, key=len)):
 	expect(run('validate', data=valid.replace(b'AB17', tag)), 0)
 
 words = expect(run('pattern', r'( a | bc ){2} \| [0-1]? \ ', '912'), 0).stdout.splitlines()

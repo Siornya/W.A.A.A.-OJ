@@ -37,7 +37,7 @@ vp run worker
 
 ## 开发环境与依赖
 
-从仓库根目录运行 `vp env current` 可查看实际环境。Vite+ 根据 `.node-version` 选择 Node.js 26.13.1，根据 `package.json` 选择 pnpm 12.23.0。依赖通过 `vp add`、`vp remove`、`vp update` 维护，复现安装使用 `vp install --frozen-lockfile` 和仓库的 `pnpm-lock.yaml`。
+本地可使用满足 `package.json` 中 `engines.node` 范围的 Node.js，运行 `vp env current` 可查看当前版本。CI 使用 Node.js 26.x。Vite+ 根据 `package.json` 选择 pnpm 12.23.0。依赖通过 `vp add`、`vp remove`、`vp update` 维护，复现安装使用 `vp install --frozen-lockfile` 和仓库的 `pnpm-lock.yaml`。
 
 项目工具和任务集中配置在 [vite.config.ts](../vite.config.ts)。`vp run` 调用项目内的 `vpx`，由随 Vite+ 安装的 oxc-node 转换 Web、worker 和验收脚本的 TypeScript，开发监听使用 `vpx --watch`。`vp fmt` 使用 Oxfmt，`vp lint` 使用 Oxlint 及 Vue 插件，`vp test` 使用 Vitest，`vp build` 使用 Vite、Rolldown 和 Oxc 压缩 JavaScript。Vue 模板额外经过 vue-tsc 检查。执行 `vp toolchain` 可查看本机加载的版本，执行 `vp run verify` 可一次完成静态检查、Vue 类型检查、单元测试和前端构建。
 

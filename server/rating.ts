@@ -1,5 +1,5 @@
 import { all, one, run, tx } from "./store.ts";
-import { standings, awaitingResults } from "./standings.ts";
+import { standings, awaitingResults, awaitingUnfreeze } from "./standings.ts";
 
 export function personalRating(
 	user: number,
@@ -63,25 +63,25 @@ function settle(e: RatedEvent) {
 
 const eventTimes = `FROM rated_contests r JOIN contest_settings s ON s.contest=r.contest JOIN contests c ON c.id=r.contest`;
 function firstDirty() {
-	return one(`SELECT c.id,s.ends_at AS end ${eventTimes} WHERE r.dirty=1 AND s.ends_at<=unixepoch()
+	return one(`SELECT c.id,s.ends_at AS end,${awaitingUnfreeze} AS held ${eventTimes} WHERE r.dirty=1 AND s.ends_at<=unixepoch()
 		ORDER BY s.ends_at,c.id LIMIT 1`);
 }
 
 export function settleRatings() {
 	const dirty = firstDirty();
-	if (!dirty || awaitingResults(Number(dirty.id))) return;
+	if (!dirty || dirty.held || awaitingResults(Number(dirty.id))) return;
 	tx(() => {
 		const first = firstDirty();
 		if (!first) return;
 		const events = all(
-			`SELECT c.id,c.starts_at AS start,s.ends_at AS end ${eventTimes}
+			`SELECT c.id,c.starts_at AS start,s.ends_at AS end,${awaitingUnfreeze} AS held ${eventTimes}
 			WHERE (s.ends_at,c.id)>=(?,?) AND s.ends_at<=unixepoch() ORDER BY s.ends_at,c.id`,
 			first.end,
 			first.id,
 		);
 		for (const row of events) {
 			const e = { id: Number(row.id), start: Number(row.start), end: Number(row.end) };
-			if (awaitingResults(e.id)) {
+			if (row.held || awaitingResults(e.id)) {
 				run("UPDATE rated_contests SET dirty=1 WHERE contest=?", e.id);
 				break;
 			}

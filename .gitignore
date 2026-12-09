@@ -1,8 +1,10 @@
 instance/
 .DS_Store
+.vscode/
 node_modules/
 dist/
 .vite/
 .viteplus/
 judge/build/
+presentation/build/
 csitest/build/

@@ -1,4 +1,6 @@
+import { presentationApi } from "./presentation-api.ts";
 import type { CaseExecution, CaseResult } from "../src/types/page.ts";
+import { awaitingUnfreeze } from "./standings.ts";
 import { personalRating, settleRatings } from "./rating.ts";
 import { open } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -52,6 +54,7 @@ import { receiveAnswers } from "./answers.ts";
 export const app = express();
 app.disable("x-powered-by");
 
+app.use("/icpc/api", presentationApi);
 app.use(express.static(dist, { index: false, redirect: false, dotfiles: "deny" }));
 const routes = express.Router();
 app.use(cookieSession({ name: "oj", keys: [secret], sameSite: "lax", httpOnly: true, maxAge: 7 * 86400000 }));
@@ -191,8 +194,7 @@ function problemTags(tags: unknown) {
 		),
 	];
 }
-const publicJob =
-	"id NOT IN (SELECT cj.job FROM contest_jobs cj JOIN contest_entries e ON e.id=cj.entry JOIN contest_settings s ON s.contest=e.contest WHERE s.ends_at>unixepoch())";
+const publicJob = `id NOT IN (SELECT cj.job FROM contest_jobs cj JOIN contest_entries e ON e.id=cj.entry JOIN contest_settings s ON s.contest=e.contest WHERE s.ends_at>unixepoch() OR ${awaitingUnfreeze})`;
 const countedSubmissions = `kind='submit' AND state='done' AND json_extract(result,'$.verdict') NOT IN ('JE','SE') AND ${publicJob}`;
 function profileInfo(uid: number) {
 	return one("SELECT motto,email FROM user_profiles WHERE user=?", uid) ?? { motto: "", email: "" };

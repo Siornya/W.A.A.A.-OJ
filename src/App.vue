@@ -92,7 +92,10 @@ function show(next: Page) {
 	clearTimeout(timer);
 	if (
 		next.page === "contest" &&
-		(next.data.phase !== "after" || next.data.awaitingResults || next.data.ratingPending)
+		(next.data.phase !== "after" ||
+			next.data.frozen ||
+			next.data.awaitingResults ||
+			next.data.ratingPending)
 	)
 		timer = setTimeout(load, 15000);
 	if (next.page === "contests" || next.page === "home") {
@@ -113,7 +116,8 @@ async function load() {
 		if (result.path !== path) await router.replace(result.path);
 		else if (result.page) show(result.page);
 	} catch (e) {
-		if (!controller.signal.aborted) error.value = e instanceof Error ? e.message : "加载失败";
+		if (controller.signal.aborted) return;
+		error.value = e instanceof Error ? e.message : "加载失败";
 	}
 }
 watch(

@@ -42,7 +42,7 @@ int main() {
 	check_input("0 -10", pair, 0);
 	check_input("10 0\r\n", pair, 1, "expected LF");
 	check_input("10 11", pair, 1, "line 1, column 4 (b)");
-	check_input("1  2", pair, 1, "(b)");
+	check_input("1  2", pair, 1, "line 1, column 3 (b)");
 	check_input("1 2\n0", pair, 1, "line 2, column 1");
 	for (const auto* invalid : {"", "+1 2", "01 2", "-0 2", "1", "1\t2", "1 2.0", "1 2\r", "1 2\n\n"})
 		check_input(invalid, pair, 1);

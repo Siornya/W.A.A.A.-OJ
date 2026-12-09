@@ -80,7 +80,14 @@ Linux 主机准备好 isolate、cgroup v2 和 OJ 固定工具链后，可从仓�
 
 ```sh
 work=$(mktemp -d)
-cp example/main.cpp "$work/main.cpp"
+cat > "$work/main.cpp" <<'CPP'
+#include <iostream>
+int main() {
+	long long n;
+	std::cin >> n;
+	std::cout << n * n << '\n';
+}
+CPP
 printf '7\n' > "$work/input"
 printf '%s\n' '{"mode":"selftest","language":"cpp","time":2,"memory":128,"source":"main.cpp","input":"input"}' > "$work/request.json"
 judge/build/catsilicide "$work/request.json" "$work/result" > "$work/report.json"

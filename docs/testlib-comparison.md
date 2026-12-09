@@ -129,4 +129,4 @@ python3 judge/test_native.py judge/build/catsilicide -v
 pnpm exec vp run acceptance
 ```
 
-[可直接上传的 A+B 校验器、生成器、checker 与交互器](../example/a-plus-b/) · [独立库](../csitest/) · [Linux 真实评测用例](../judge/test_native.py)
+[站内 csitest 使用指南](../src/help/csitest.html) · [独立库](../csitest/) · [Linux 真实评测用例](../judge/test_native.py)

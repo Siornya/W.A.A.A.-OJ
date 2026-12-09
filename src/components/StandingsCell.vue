@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { Pages } from "../types/page.ts";
+import type { StandingCell } from "../../shared/standings.ts";
 
-defineProps<{ cell?: Pages["contest"]["standings"][number]["cells"][number] }>();
+defineProps<{ cell?: StandingCell; pendingOnly?: boolean }>();
 </script>
 
 <template>
@@ -9,7 +9,7 @@ defineProps<{ cell?: Pages["contest"]["standings"][number]["cells"][number] }>()
 		<strong>+{{ cell.wrong || "" }}</strong>
 		<small>{{ cell.minute }}</small>
 	</td>
-	<td v-else-if="cell?.pending">?{{ cell.wrong + cell.pending }}</td>
+	<td v-else-if="cell?.pending">?{{ pendingOnly ? cell.pending : cell.wrong + cell.pending }}</td>
 	<td v-else-if="cell?.wrong" class="unsolved">−{{ cell.wrong }}</td>
 	<td v-else>—</td>
 </template>

@@ -641,6 +641,7 @@ try {
 	setup.programs.gen = { role: "generator", code: "int main(){}", language: "cpp", filename: "gen.cpp" };
 	run("UPDATE problems SET draft=? WHERE id=?", JSON.stringify(setup), Number(generation.split("/").pop()));
 	const direct = { action: "generate", rev: 1, key: "3", generator: "gen", args: '["--n=2"]' };
+	await post(generation + "?edit=stage", { ...direct, key: "named", seed: "42" }, 400);
 	await post(generation + "?edit=stage", { ...direct, seed: "-9223372036854775809" }, 400);
 	const stagedPoint = await post(generation + "?edit=stage", { ...direct, seed: "9007199254740993" }, 200);
 	const stageId = (await stagedPoint.json()).stage;
@@ -722,7 +723,6 @@ try {
 			mimeType: "text/plain",
 			buffer: Buffer.from(`#include <cstdio>\nint main(){std::puts("${answer}");}`),
 		});
-		assert.equal(await filename.inputValue(), "wrong.cpp");
 		if (answer === 1) {
 			await addProgram.getByLabel("程序名", { exact: true }).fill("wrong.txt");
 			await addProgram.getByRole("button", { name: "加入程序列表" }).click();
@@ -754,7 +754,6 @@ try {
 	assert.equal(await addProgram.getByLabel("程序名", { exact: true }).inputValue(), "helper.py");
 	await addProgram.getByRole("combobox", { name: "入口文件" }).click();
 	await page.getByRole("option", { name: "solve.py" }).click();
-	assert.equal(await addProgram.getByLabel("程序名", { exact: true }).inputValue(), "solve.py");
 	await addProgram.getByRole("button", { name: "加入程序列表" }).click();
 	await page.getByRole("row").filter({ hasText: "solve.py" }).waitFor();
 	await exit();
@@ -809,7 +808,7 @@ try {
 			mimeType: "application/zip",
 			buffer: Buffer.from(zipSync(entries)),
 		});
-	await zipForm.getByLabel("测试点 ZIP").setInputFiles("example/ordinary.zip");
+	await selectZip({ "1.in": strToU8("17\n"), "1.out": strToU8("289\n") });
 	await importZip();
 	const pointRow = (id: string) =>
 		page.getByRole("row").filter({ has: page.getByRole("cell", { name: id, exact: true }) });

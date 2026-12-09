@@ -1,11 +1,14 @@
+import { rankRows, recordSolve, type StandingCell } from "../shared/standings.ts";
 import { all, one } from "./store.ts";
 
-export function standings(e: { id: number; start: number; end: number }, until = e.end) {
+export function penalizedVerdict(verdict: string) {
+	return !["AC", "CE", "JE", "SE", "SKIPPED"].includes(verdict);
+}
+export function standings(e: { id: number; start: number; end: number }, until = e.end, hideFrom = Infinity) {
 	const teams = all(
 		"SELECT id,name FROM contest_entries WHERE contest=? AND id NOT IN (SELECT entry FROM registration_status) ORDER BY id",
 		e.id,
 	);
-	type Cell = { wrong: number; minute: number | null; pending: number };
 	const rows = teams.map((t) => ({
 		entry: Number(t.id),
 		name: String(t.name),
@@ -15,7 +18,7 @@ export function standings(e: { id: number; start: number; end: number }, until =
 		last: 0,
 		participated: false,
 		firstACs: new Map<number, number>(),
-		cells: {} as Record<number, Cell>,
+		cells: {} as Record<number, StandingCell>,
 	}));
 	const byId = new Map(rows.map((row) => [row.entry, row]));
 	const jobs = all(
@@ -32,25 +35,18 @@ export function standings(e: { id: number; start: number; end: number }, until =
 			row.participated = true;
 		const cell = (row.cells[Number(job.position)] ??= { wrong: 0, minute: null, pending: 0 });
 		if (cell.minute !== null) continue;
-		if (job.state !== "done") {
+		if (Number(job.time) >= hideFrom || job.state !== "done") {
 			cell.pending++;
 			continue;
 		}
 		if (job.verdict === "AC") {
 			cell.minute = Math.floor((Number(job.time) - e.start) / 60);
-			row.solved++;
+			recordSolve(row, cell.minute, cell.wrong);
 			const uid = Number(job.user);
 			row.firstACs.set(uid, (row.firstACs.get(uid) ?? 0) + 1);
-			row.penalty += cell.minute + cell.wrong * 20;
-			row.last = cell.minute;
-		} else if (!["CE", "JE", "SE", "SKIPPED"].includes(String(job.verdict))) cell.wrong++;
+		} else if (penalizedVerdict(String(job.verdict))) cell.wrong++;
 	}
-	const compare = (a: (typeof rows)[number], b: typeof a) =>
-		b.solved - a.solved || a.penalty - b.penalty || a.last - b.last;
-	rows.sort((a, b) => compare(a, b) || a.name.localeCompare(b.name, "zh"));
-	for (const [i, row] of rows.entries())
-		row.place = i && compare(row, rows[i - 1]) === 0 ? rows[i - 1].place : i + 1;
-	return rows;
+	return rankRows(rows);
 }
 export function awaitingResults(id: number) {
 	return !!one(
@@ -60,3 +56,13 @@ export function awaitingResults(id: number) {
 		id,
 	);
 }
+
+export type ContestTiming = { start: number; end: number; freeze: number; unfreezeAt: number | null };
+
+export function scoreboardFrozen(e: ContestTiming, now: number) {
+	return e.freeze > 0 && now >= e.end - e.freeze * 60 && (e.unfreezeAt === null || now < e.unfreezeAt);
+}
+
+// Used with contest_settings aliased as s, after the contest end.
+export const awaitingUnfreeze =
+	"(s.freeze_minutes>0 AND (s.unfreeze_at IS NULL OR s.unfreeze_at>unixepoch()))";

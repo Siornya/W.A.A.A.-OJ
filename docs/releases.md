@@ -2,7 +2,7 @@
 
 推送到 `main` 会运行检查、构建和打包测试，通过后直接将本次构建的整包部署到生产站，无需版本标签。生产部署串行执行。如果等待期间 `main` 已更新，旧提交会跳过上线。其他分支的推送会运行检查并编译评测器。
 
-推送版本标签（如 `v1.2.3` 或 `v1.2.3-rc.1`）会创建同名 GitHub Release，一次提供下面四个包及各自的 SHA-256 校验文件。带预发布标识的版本会标记为预发布。整站和 OJ 跟随标签版本，CatSilicide 和 csitest 的包名分别取自 [judge/CMakeLists.txt](../judge/CMakeLists.txt) 和 [csitest/CMakeLists.txt](../csitest/CMakeLists.txt) 中的 `project(... VERSION ...)`。准备发布时，在标签指向的提交里更新需要升版的组件。旧式 `-split` 标签已停用。
+推送版本标签（如 `v1.2.3` 或 `v1.2.3-rc.1`）会创建同名 GitHub Release，一次提供下面五个包及各自的 SHA-256 校验文件。带预发布标识的版本会标记为预发布。整站和 OJ 跟随标签版本，CatSilicide 和 csitest 的包名分别取自 [judge/CMakeLists.txt](../judge/CMakeLists.txt) 和 [csitest/CMakeLists.txt](../csitest/CMakeLists.txt) 中的 `project(... VERSION ...)`。准备发布时，在标签指向的提交里更新需要升版的组件。旧式 `-split` 标签已停用。
 
 ## 使用发布包
 
@@ -14,6 +14,10 @@
 - `csitest-<版本>.tar.gz` 是平台无关的 C++20 出题库源码包，内含头文件、内置 checker 的规则和命令行入口、CMake 工程、用法和测试。解包后可直接将 `csitest/include` 加入头文件路径，或执行 `cmake -S csitest -B build && cmake --build build && (cd build && ctest --output-on-failure)`。
 
 从随包提供 testlib 的版本升级时，先核对草稿和历史版本中的出题程序。验题会编译草稿源码，正式提交和重评会编译绑定版本中的自定义 checker 及交互器。迁移办法与行为差异见[出题程序迁移说明](testlib-comparison.md#会影响题目结果的差异)。
+
+- `waaa-presentation-linux-x64.tar.gz` 包含独立展示程序、Vue 投屏和导播页面及部署说明。展示机通过 HTTPS 连接 OJ，将分屏和滚榜进度保存在自己的状态目录。整站和 OJ 包中也附带展示二进制。
+
+在 OJ 应用目录运行 `OJ_HOME=/实际/OJ数据目录 bin/node server/setup-presentations.ts --native 1 https://oj.example.org /新的私有配置目录`，安全传输生成的 `presentation.env`。在展示机加载其中的环境变量后运行 `bin/oj-presentation "$OJ_CONTEST_URL" ./state dist 18110`。[独立展示服务运行手册](../presentation/README.md)
 
 独立评测示例，在解包目录下执行。先完成下一节的评测机运行环境配置。
 
@@ -47,7 +51,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 3. 使用 `sudo visudo -f /etc/sudoers.d/waaa-deploy` 授予部署用户重启这两个单元的权限，例如 `deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart waaa-web.service catsilicide.service`。更新 Nginx 或 unit 模板时由管理员重新安装并校验。
 4. 在 OJ 仓库的 GitHub Actions Secrets 中配置 `SERVER_HOST`、`SERVER_USER` 和 `SERVER_SSH_KEY`。使用非 22 端口时还需配置 `SERVER_PORT`。这四项与 cafe 部署工作流同名，SSH 和 SCP 均使用 `StrictHostKeyChecking=no`。`SERVER_HOST` 填写 runner 能直连的主机地址。
-5. 生产部署会在 `/var/www/oj/releases/` 解包并校验，切换 `current`，重启服务并检查 Web 和 worker。升级前备份持久目录。健康检查失败时脚本尝试切回上一个程序目录。初次上线后以 waaa 账号初始化管理员。
+5. cafe 上的 `/srv/waaa-oj-deploy/activate.sh` 由站点管理员维护，SSH 部署用户需要能读取它。工作流在 `/var/www/oj/releases/` 下本次发布的目录中调用该脚本，校验并解包，切换 `current`，重启服务并检查 Web 和 worker。升级前备份持久目录。健康检查失败时脚本尝试切回上一个程序目录。初次上线后以 waaa 账号初始化管理员。
 
 ```sh
 sudo -u waaa env OJ_HOME=/var/lib/waaa-oj /var/www/oj/current/oj/bin/node /var/www/oj/current/oj/server/admin.ts admin
@@ -59,6 +63,8 @@ sudo -u waaa env OJ_HOME=/var/lib/waaa-oj /var/www/oj/current/oj/bin/node /var/w
 
 ```sh
 packages=$(mktemp -d)
+cmake -S presentation -B presentation/build -DCMAKE_BUILD_TYPE=Release
+cmake --build presentation/build --parallel
 bash deploy/package.sh "$packages"
 bash tests/release.sh "$packages"
 ```

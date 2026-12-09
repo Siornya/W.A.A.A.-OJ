@@ -1,3 +1,4 @@
+import type { StandingCell } from "../../shared/standings.ts";
 import type { PublicSample } from "../../shared/sample.ts";
 import type { Draft, StudioDraft, SubmissionLanguage } from "../../shared/problem.ts";
 
@@ -102,7 +103,19 @@ export type Pages = {
 	};
 	contest: {
 		admin: boolean;
-		event: Event & { freeze: number; externalOpen: boolean; rated: boolean; moderated: boolean };
+		ownStanding: {
+			solved: number;
+			penalty: number;
+			cells: Record<number, StandingCell>;
+			place: number | null;
+		} | null;
+		event: Event & {
+			freeze: number;
+			unfreezeAt: number | null;
+			externalOpen: boolean;
+			rated: boolean;
+			moderated: boolean;
+		};
 		phase: "before" | "live" | "after";
 		notices: { id: number; position: number | null; title: string; body: string; created: number }[];
 		questions: {
@@ -131,7 +144,7 @@ export type Pages = {
 			delta: number | null;
 			solved: number;
 			penalty: number;
-			cells: Record<number, { wrong: number; minute: number | null; pending: number }>;
+			cells: Record<number, StandingCell>;
 		}[];
 		jobs: {
 			submissionNumber: number;

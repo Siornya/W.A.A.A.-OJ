@@ -44,4 +44,4 @@ jobs:
                   remote=$(ssh "${opts[@]}" -p "$SERVER_PORT" "$target" 'mktemp -d /var/www/oj/releases/build.XXXXXXXX')
                   [[ "$remote" =~ ^/var/www/oj/releases/build\.[a-zA-Z0-9]+$ ]]
                   scp "${opts[@]}" -P "$SERVER_PORT" package/waaa-linux-x64.tar.gz{,.sha256} "$target:$remote/"
-                  ssh "${opts[@]}" -p "$SERVER_PORT" "$target" "cd '$remote' && bash -s" < deploy/activate.sh
+                  ssh "${opts[@]}" -p "$SERVER_PORT" "$target" "cd '$remote' && bash /srv/waaa-oj-deploy/activate.sh"

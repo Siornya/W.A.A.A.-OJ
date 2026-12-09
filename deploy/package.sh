@@ -13,6 +13,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 oj="$work/oj"
 judge="$work/judge"
+node deploy/stage-presentation.mjs "$work/presentation"
 mkdir -p "$oj/bin" "$oj/judge" "$judge/bin"
 cp -R dist server shared judge/presets "$oj/"
 mv "$oj/presets" "$oj/judge/"
@@ -22,6 +23,8 @@ nodebin=$(node -p 'process.execPath')
 cp "$nodebin" "$oj/bin/node"
 cp "$(dirname "$nodebin")/../LICENSE" "$oj/bin/NODE-LICENSE"
 cp judge/build/catsilicide "$judge/bin/"
+cp presentation/build/oj-presentation "$oj/bin/"
+cp presentation/NOTICE "$oj/bin/presentation-NOTICE"
 cp -R csitest/include csitest/checkers judge/presets "$judge/"
 cp judge/install*toolchains.sh "$judge/"
 cp docs/releases.md "$oj/README.md"
@@ -38,6 +41,7 @@ curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:18923/
 kill "$web"
 wait "$web" || true
 trap 'rm -rf "$work"' EXIT
+tar -C "$work" -czf "$out/waaa-presentation-linux-$arch.tar.gz" presentation
 tar -C "$work" -czf "$out/waaa-linux-$arch.tar.gz" oj judge
 tar -C "$work" -czf "$out/waaa-oj-linux-$arch.tar.gz" oj
 judge_version=$(<judge/build/project-version.txt)

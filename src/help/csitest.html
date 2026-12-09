@@ -6,6 +6,7 @@
 		<a href="#optional">可选内容</a>
 		<a href="#workflow">操作流程</a>
 		<a href="#verify">验题与发布</a>
+		<a href="#square">练习：整数平方</a>
 		<a href="#faq">常见问题</a>
 	</nav>
 
@@ -110,6 +111,36 @@ gen 0 0 43 &gt; 2</code></pre>
 		<code>csitest::decision::points(原始分)</code>。OI 模板的整题总分为 100，每个测试点的原始满分为 1，给这个点一半分应返回 <code>csitest::decision::points(0.5)</code>。如果检查器用 50 表示一半分，在评测 YAML 的 <code>scoring</code> 下设置 <code>rawMaximum: 100</code>。
 	</p>
 
+	<h3>检查一个整数答案</h3>
+	<p>例如 A+B 的标准答案只有一个整数。在检查器源码中包含 <code>csitest.hpp</code>，从两个流分别读出这个数并比较。下面的范围容得下题目允许的最大和与最小和。</p>
+	<pre><code>int main(int argc, char** argv) {
+	return csitest::check(argc, argv, [](auto&amp;, auto&amp; output, auto&amp; answer) {
+		constexpr int bound = 2'000'000'000;
+		auto read_sum = [bound](auto&amp; stream) {
+			stream.skip_whitespace();
+			return stream.integer_token("sum", -bound, bound);
+		};
+		const auto expected = read_sum(answer);
+		answer.skip_whitespace();
+		answer.end();
+		if (read_sum(output) == expected) return csitest::decision::ac();
+		return csitest::decision::wa("incorrect sum");
+	});
+}</code></pre>
+	<p><code>answer.end()</code> 用来发现标准答案中的多余内容。回调返回 AC 时，库会检查选手输出末尾是否只剩空白。用输入 <code>3 4</code>、标准答案 <code>7</code> 试跑，选手输出 <code>7</code> 应得 AC，输出 <code>8</code> 应得 WA。</p>
+
+	<h3>把 A+B 改成交互题</h3>
+	<p>约定交互器先发一行两个整数，选手再回一行整数。双方每次发送后都要刷新输出，否则对方可能一直等待读取。在交互器源码中包含 <code>csitest.hpp</code>，按下面的顺序收发。</p>
+	<pre><code>int main(int argc, char** argv) {
+	return csitest::interact(argc, argv, [](auto&amp; data, auto&amp; replies, auto&amp; send, auto&amp;, auto&amp; transcript) {
+		send &lt;&lt; data.line("pair") &lt;&lt; std::endl;
+		const auto sum = replies.integer_token("sum", -2'000'000'000, 2'000'000'000);
+		transcript &lt;&lt; sum &lt;&lt; '\n';
+		return csitest::decision::ac();
+	});
+}</code></pre>
+	<p><code>data</code> 读取测试点输入，<code>send</code> 写给选手，<code>replies</code> 读选手回复。第四个参数可读取标准答案。这里把回复写入 <code>transcript</code>，交互成功后，上面的检查器会将这份记录作为选手输出，与标准答案比较。</p>
+
 	<h2 id="workflow">操作流程</h2>
 	<ol>
 		<li>
@@ -139,6 +170,15 @@ gen 0 0 43 &gt; 2</code></pre>
 		修改草稿后，需要重新验题才能发布。如果只想检查某个测试点，可以点击该测试点所在行的「测试」，在这个点上运行全部参考解。验题通过后，点击「发布」即可。首次发布时，系统会从
 		P1000 开始分配题号，后续重新发布会沿用原题号。已经提交的作业和已锁题的比赛，会继续使用原来的题目快照。
 	</p>
+
+	<h2 id="square">练习：整数平方</h2>
+	<p>题目要求读入一个 0 到 100000 的整数，输出它的平方。可以用下面的练习检查自己准备的程序和测试点能否一起工作。</p>
+	<ol>
+		<li>主标程用 <code>long long</code> 读入 <code>n</code> 并输出 <code>n * n</code>，最大答案是 10000000000。再写一份正确解和一份只在输入 0 时输出 1 的错解，分别标记为 AC 和 WA。</li>
+		<li>在校验器的 <code>csitest::validate</code> 回调中，用 <code>in.test_case([](auto&amp; row) { /* 在这里读一组 */ });</code> 标记一组输入。在组内先调用 <code>row.skip_whitespace()</code>，用 <code>row.integer("n", 0, 100000)</code> 读取并保存 <code>n</code>，再用 <code>row.feature("zero", n == 0)</code> 记录零边界，最后跳过尾部空白。</li>
+		<li>把 <code>17</code> 和 <code>289</code> 分别写进 <code>1.in</code> 和 <code>1.out</code>，每行以换行结束。在这两个文件所在目录执行 <code>zip ordinary.zip 1.in 1.out</code> 并导入。另存一份只含 <code>-1</code> 的输入，作为单点上传。验题应指出这个点越界。移除非法点后再验，错解会在仅有的正常点上得到 AC，报告应提示覆盖不足。</li>
+		<li>沿用前面的生成器写法，只读取一个范围在 [0, 100000] 的上界参数，输出一个 <code>rng.integer(0, upper)</code>。若生成器 ID 为 <code>gen</code>，加入 <code>gen 0 42 &gt; 2</code>，第二点就一定是 0。再验题时，两份正确解应通过，错解应在第二点得到 WA。发布后用选手账号提交主标程和错解，核对这两个判定。</li>
+	</ol>
 
 	<h2 id="faq">常见问题</h2>
 	<dl>

@@ -1,4 +1,5 @@
-import { standings, awaitingResults } from "./standings.ts";
+import { resolverFeed } from "./contest-feed.ts";
+import { standings, awaitingResults, scoreboardFrozen, awaitingUnfreeze } from "./standings.ts";
 import { personalRating, memberAverage } from "./rating.ts";
 import { Router, type Response } from "express";
 import { all, one, run, reject, tx, verifiedVersion } from "./store.ts";
@@ -7,10 +8,10 @@ import { captainTeams, problemNumbers, title, versionTitle } from "./teams-lists
 
 export const contests = Router();
 const eventFrom = "FROM contests c JOIN contest_settings s ON s.contest=c.id";
-function event(id: number) {
+export function contestEvent(id: number) {
 	const row =
 		one(
-			`SELECT c.id,c.name,c.starts_at,s.ends_at,s.freeze_minutes,s.external_open,EXISTS(SELECT 1 FROM moderated_contests WHERE contest=c.id) AS moderated,EXISTS(SELECT 1 FROM rated_contests WHERE contest=c.id) AS rated ${eventFrom} WHERE c.id=?`,
+			`SELECT c.id,c.name,c.starts_at,s.ends_at,s.freeze_minutes,s.unfreeze_at,s.external_open,EXISTS(SELECT 1 FROM moderated_contests WHERE contest=c.id) AS moderated,EXISTS(SELECT 1 FROM rated_contests WHERE contest=c.id) AS rated ${eventFrom} WHERE c.id=?`,
 			id,
 		) ?? reject("比赛不存在", 404);
 	return {
@@ -19,13 +20,14 @@ function event(id: number) {
 		start: Number(row.starts_at),
 		end: Number(row.ends_at),
 		freeze: Number(row.freeze_minutes),
+		unfreezeAt: row.unfreeze_at == null ? null : Number(row.unfreeze_at),
 		externalOpen: !!row.external_open,
 		rated: !!row.rated,
 		moderated: !!row.moderated,
 	};
 }
 function visibleEvent(id: number, res: Response) {
-	const e = event(id);
+	const e = contestEvent(id);
 	if (externalViewer(res) && !e.externalOpen) reject("比赛不存在", 404);
 	return e;
 }
@@ -106,7 +108,7 @@ export function reserved(pid: number) {
 }
 export function finishedContests(uid: number) {
 	return all(
-		`SELECT c.id,c.name,c.starts_at AS started,s.ends_at AS ratedAt,r.entry,rc.rating_after,rc.delta ${eventFrom} JOIN contest_roster r ON r.contest=c.id LEFT JOIN rating_changes rc ON rc.contest=c.id AND rc.user=r.user WHERE r.user=? AND r.entry NOT IN (SELECT entry FROM registration_status) AND s.ends_at<=unixepoch() ORDER BY c.starts_at DESC,c.id DESC`,
+		`SELECT c.id,c.name,c.starts_at AS started,s.ends_at AS ratedAt,${awaitingUnfreeze} AS held,r.entry,rc.rating_after,rc.delta ${eventFrom} JOIN contest_roster r ON r.contest=c.id LEFT JOIN rating_changes rc ON rc.contest=c.id AND rc.user=r.user WHERE r.user=? AND r.entry NOT IN (SELECT entry FROM registration_status) AND s.ends_at<=unixepoch() ORDER BY c.starts_at DESC,c.id DESC`,
 		uid,
 	).map((c) => ({
 		id: c.id,
@@ -115,9 +117,10 @@ export function finishedContests(uid: number) {
 		ratedAt: Number(c.ratedAt),
 		rating: c.rating_after,
 		delta: c.delta,
-		place: awaitingResults(Number(c.id))
-			? null
-			: (standings(event(Number(c.id))).find((row) => row.entry === c.entry)?.place ?? null),
+		place:
+			c.held || awaitingResults(Number(c.id))
+				? null
+				: (standings(contestEvent(Number(c.id))).find((row) => row.entry === c.entry)?.place ?? null),
 	}));
 }
 contests.get("/contests", (_req, res) => {
@@ -158,6 +161,9 @@ contests.post("/contests", (req, res) => {
 		minutes * 60 > end - start
 	)
 		reject("请检查比赛时间和封榜时长");
+	const unfreezeAt = req.body.unfreezeAt ? Number(req.body.unfreezeAt) : null;
+	if (unfreezeAt !== null && (!minutes || !Number.isSafeInteger(unfreezeAt) || unfreezeAt < end))
+		reject("解封时间须在比赛结束时或之后，并已设置封榜");
 	const details = req.body.showDetails ?? "";
 	if (!["", "none", "first-failure", "all"].includes(details)) reject("比赛测试点反馈选项无效");
 	const selected = problemNumbers(req.body.studioIds ?? req.body.problems);
@@ -181,12 +187,13 @@ contests.post("/contests", (req, res) => {
 			run("INSERT INTO contests(name,starts_at) VALUES(?,?)", title(name), start).lastInsertRowid,
 		);
 		run(
-			"INSERT INTO contest_settings(contest,ends_at,freeze_minutes,external_open,show_details) VALUES(?,?,?,?,?)",
+			"INSERT INTO contest_settings(contest,ends_at,freeze_minutes,external_open,show_details,unfreeze_at) VALUES(?,?,?,?,?,?)",
 			cid,
 			end,
 			minutes,
 			accessValue(req.body.externalOpen),
 			details || null,
+			unfreezeAt,
 		);
 		if (accessValue(req.body.moderated ?? "0")) run("INSERT INTO moderated_contests VALUES(?)", cid);
 		const rated = req.body.rated ?? "0";
@@ -254,7 +261,7 @@ contests.post("/contests/:cid/register", (req, res) => {
 contests.get("/contests/:cid/registrations", (req, res) => {
 	logged(res);
 	if (!res.locals.g.user?.admin) reject("仅管理员可管理报名", 403);
-	const e = event(Number(req.params.cid));
+	const e = contestEvent(Number(req.params.cid));
 	const entries = all(
 		`SELECT e.id,e.name,s.status,(SELECT group_concat(u.name, '、') FROM contest_roster r JOIN users u ON u.id=r.user WHERE r.entry=e.id) AS roster
 		FROM contest_entries e LEFT JOIN registration_status s ON s.entry=e.id WHERE e.contest=? ORDER BY e.id`,
@@ -265,7 +272,7 @@ contests.get("/contests/:cid/registrations", (req, res) => {
 contests.post("/contests/:cid/registrations/:entry", (req, res) => {
 	if (!res.locals.g.user?.admin) reject("仅管理员可管理报名", 403);
 	tx(() => {
-		const e = event(Number(req.params.cid));
+		const e = contestEvent(Number(req.params.cid));
 		if (Date.now() / 1000 >= e.end) reject("比赛已结束", 409);
 		const entry =
 			one(
@@ -355,6 +362,19 @@ contests.post("/contests/:cid/messages", (req, res) => {
 	});
 	res.redirect(303, "/contests/" + cid);
 });
+contests.post("/contests/:cid/unfreeze", (req, res) => {
+	if (!res.locals.g.user?.admin) reject("只有管理员可以解封榜单", 403);
+	const e = contestEvent(Number(req.params.cid));
+	const now = Math.floor(Date.now() / 1000);
+	if (!e.freeze || now < e.end) reject("仅可在设置了封榜的比赛结束后公布榜单", 409);
+	if (scoreboardFrozen(e, now)) run("UPDATE contest_settings SET unfreeze_at=? WHERE contest=?", now, e.id);
+	res.redirect(303, "/contests/" + e.id + "#standings");
+});
+contests.get("/contests/:cid/event-feed.ndjson", (req, res) => {
+	if (!res.locals.g.user?.admin) reject("只有管理员可以导出滚榜数据", 403);
+	const feed = resolverFeed(contestEvent(Number(req.params.cid)));
+	res.attachment("event-feed.ndjson").type("application/x-ndjson").send(feed);
+});
 contests.get("/contests/:cid", (req, res) => {
 	const e = visibleEvent(Number(req.params.cid), res),
 		uid = res.locals.g.user?.id ?? 0;
@@ -363,7 +383,15 @@ contests.get("/contests/:cid", (req, res) => {
 	const now = Math.floor(Date.now() / 1000);
 	const phase = now < e.start ? "before" : now >= e.end ? "after" : "live";
 	const visible = phase === "after" || admin || (mine && !mine.status && phase === "live");
-	const frozen = phase === "live" && e.freeze > 0 && now >= e.end - e.freeze * 60;
+	const frozen = scoreboardFrozen(e, now);
+	const realRows = (admin || (mine && !mine.status)) && phase !== "before" ? standings(e) : null;
+	const own = realRows?.find((row) => row.entry === mine?.id);
+	const publicRows =
+		!admin && phase === "before"
+			? []
+			: frozen && !admin
+				? standings(e, e.end, e.end - e.freeze * 60)
+				: (realRows ?? standings(e));
 	const scores = e.rated
 		? all(
 				"SELECT r.entry,r.user,rc.unit_delta FROM contest_roster r LEFT JOIN rating_changes rc ON rc.user=r.user AND rc.contest=r.contest WHERE r.contest=?",
@@ -385,6 +413,9 @@ contests.get("/contests/:cid", (req, res) => {
 		admin,
 		phase,
 		frozen,
+		ownStanding: own
+			? { solved: own.solved, penalty: own.penalty, cells: own.cells, place: frozen ? null : own.place }
+			: null,
 		awaitingResults: phase === "after" && awaitingResults(e.id),
 		notices:
 			admin || (mine && !mine.status)
@@ -432,7 +463,7 @@ contests.get("/contests/:cid", (req, res) => {
 					Number(phase === "after" && externalViewer(res)),
 				)
 			: [],
-		standings: standings(e, frozen ? e.end - e.freeze * 60 : e.end).map((row) => {
+		standings: publicRows.map((row) => {
 			const unit = units.get(row.entry);
 			return {
 				entry: row.entry,

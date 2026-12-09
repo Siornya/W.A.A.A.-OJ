@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the contents of the four release archives outside the build tree.
+# Exercise the contents of the release archives outside the build tree.
 set -euo pipefail
 packages=$(cd "${1:?directory containing the release archives required}" && pwd)
 case $(uname -m) in
@@ -14,15 +14,17 @@ cd "$packages"
 judge=(catsilicide-*-linux-"$arch".tar.gz)
 library=(csitest-*.tar.gz)
 [[ ${#judge[@]} == 1 && ${#library[@]} == 1 ]]
-for archive in "waaa-linux-$arch.tar.gz" "waaa-oj-linux-$arch.tar.gz" "${judge[0]}" "${library[0]}"; do
+for archive in "waaa-linux-$arch.tar.gz" "waaa-oj-linux-$arch.tar.gz" "waaa-presentation-linux-$arch.tar.gz" "${judge[0]}" "${library[0]}"; do
 	sha256sum -c "$archive.sha256"
 done
 tar -xf "waaa-linux-$arch.tar.gz" -C "$work/full"
 tar -xf "waaa-oj-linux-$arch.tar.gz" -C "$work/split"
+tar -xf "waaa-presentation-linux-$arch.tar.gz" -C "$work"
 cd "$work/split/oj"
 OJ_HOME="$work/state" bin/node --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import {once} from "node:events";
+import {spawn} from "node:child_process";
 import {app} from "./server/web.ts";
 import {db} from "./server/store.ts";
 const server = app.listen(0, "127.0.0.1");
@@ -36,6 +38,27 @@ try {
 	assert.ok(asset);
 	assert.match((await fetch(new URL(asset[1], base))).headers.get("content-type"), /javascript/);
 	assert.equal(db.prepare("PRAGMA user_version").get().user_version, 1);
+	db.exec("INSERT INTO contests VALUES(1,'Package rehearsal',unixepoch()-60); INSERT INTO contest_settings(contest,ends_at,freeze_minutes) VALUES(1,unixepoch()+600,0)");
+	const {cdsPassword}=await import("./server/presentation-api.ts");
+	const root=process.env.OJ_HOME+"/../presentation";
+	const display = spawn(root+"/bin/oj-presentation", [base+"/icpc/api/contests/1", process.env.OJ_HOME+"-display", root+"/dist", "0"], {
+		env: {...process.env, OJ_API_USER:"studio-1", OJ_API_PASSWORD:cdsPassword(1,"studio"), OJ_SCREEN_PASSWORD:"test-screen", OJ_DIRECTOR_PASSWORD:"test-director"},
+		stdio:["ignore","pipe","inherit"],
+	});
+	try {
+		const [line] = await Promise.race([
+			once(display.stdout,"data",{signal:AbortSignal.timeout(10000)}),
+			once(display,"exit").then(()=>{throw Error("Packaged presentation service exited");}),
+		]);
+		const origin = String(line).trim().split(" ").at(-1);
+		const headers = {Authorization:"Basic "+Buffer.from("screen:test-screen").toString("base64")};
+		assert.match(await (await fetch(origin+"/screen/main",{headers})).text(), /id="app"/);
+		assert.equal((await (await fetch(origin+"/api/screen/main",{headers})).json()).title,"Package rehearsal");
+	} finally {
+		if (display.exitCode === null && display.signalCode === null) {
+			const stopped=once(display,"exit"); display.kill(); await stopped;
+		}
+	}
 } finally {
 	server.close();
 	db.close();

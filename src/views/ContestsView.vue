@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { problemLetter as letter } from "../../shared/standings.ts";
 import { loginRequiredPath } from "../../shared/account.ts";
 import { computed, ref } from "vue";
 import { useRoute } from "vue-router";
@@ -22,6 +23,7 @@ const teamOptions = computed(() =>
 	(props.detail?.teams ?? []).map((t) => ({ value: String(t.id), label: t.name })),
 );
 const externalOpen = ref(false);
+const unfreezeTime = ref("");
 const selectedTeam = computed(() => props.detail?.teams.find((t) => String(t.id) === team.value));
 function phase(start: number, end: number, now: number) {
 	return now < start ? "报名中" : now < end ? "进行中" : "已结束";
@@ -36,10 +38,6 @@ function elapsedTime(seconds: number | null) {
 	const hours = Math.floor(seconds / 3600);
 	const minutes = Math.floor((seconds % 3600) / 60);
 	return [hours, minutes, seconds % 60].map((part) => String(part).padStart(2, "0")).join(":");
-}
-function letter(position: number): string {
-	const digit = String.fromCharCode(65 + (position % 26));
-	return position < 26 ? digit : letter(Math.floor(position / 26) - 1) + digit;
 }
 const signedRating = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0, signDisplay: "exceptZero" });
 const phaseName = { before: "报名中", live: "进行中", after: "已结束" };
@@ -83,6 +81,10 @@ const phaseName = { before: "报名中", live: "进行中", after: "已结束" }
 						value="0"
 						required
 				/></label>
+				<label
+					>定时解封（留空则赛后手动公布）<input type="datetime-local" v-model="unfreezeTime"
+				/></label>
+				<input v-if="unfreezeTime" type="hidden" name="unfreezeAt" :value="unix(unfreezeTime)" />
 				<ProblemPicker name="studioIds" label="赛题" :choices="catalog.problemChoices" />
 				<button>创建比赛</button>
 			</Form>
@@ -150,6 +152,29 @@ const phaseName = { before: "报名中", live: "进行中", after: "已结束" }
 			>
 		</nav>
 		<div v-show="activeTab === 'overview'">
+			<section v-if="detail.ownStanding" class="sheet activity-section">
+				<h2>本队成绩</h2>
+				<p>
+					排名 {{ detail.ownStanding.place ?? "?" }} · 通过 {{ detail.ownStanding.solved }} 题 ·
+					罚时 {{ detail.ownStanding.penalty }} 分钟
+				</p>
+				<table v-if="detail.problemCount">
+					<thead>
+						<tr>
+							<th v-for="n in detail.problemCount" :key="n">{{ letter(n - 1) }}</th>
+						</tr>
+					</thead>
+					<tbody>
+						<tr>
+							<StandingsCell
+								v-for="n in detail.problemCount"
+								:key="n"
+								:cell="detail.ownStanding.cells[n - 1]"
+							/>
+						</tr>
+					</tbody>
+				</table>
+			</section>
 			<p v-if="detail.phase === 'before' || detail.admin">
 				<template v-if="detail.phase === 'before'">{{
 					detail.event.moderated ? "报名需管理员批准" : "直接报名"
@@ -282,7 +307,15 @@ const phaseName = { before: "报名中", live: "进行中", after: "已结束" }
 			<h2>榜单</h2>
 			<p v-if="detail.awaitingResults" role="status">仍有提交等待判定，排名将自动更新。</p>
 			<p v-else-if="detail.ratingPending" role="status">Rating 等待结算。</p>
-			<p v-if="detail.frozen">已封榜，公开排名显示封榜前的提交。</p>
+			<p v-if="detail.frozen">
+				{{ detail.admin ? "公开榜已封榜，当前显示裁判实时排名。" : "已封榜，等待公布最终成绩。" }}
+			</p>
+			<Form
+				v-if="detail.admin && detail.phase === 'after' && detail.frozen"
+				:target="'/contests/' + detail.event.id + '/unfreeze'"
+			>
+				<button>立即解封并公布最终榜</button>
+			</Form>
 			<div
 				v-if="detail.standings.length"
 				class="table-scroll"
@@ -298,7 +331,9 @@ const phaseName = { before: "报名中", live: "进行中", after: "已结束" }
 							<th v-if="detail.event.rated">
 								{{ detail.phase === "before" ? "当前 Rating" : "赛前 Rating" }}
 							</th>
-							<th v-if="detail.event.rated && detail.phase === 'after'">Rating 变化</th>
+							<th v-if="detail.event.rated && detail.phase === 'after' && !detail.frozen">
+								Rating 变化
+							</th>
 							<th class="solved-count">通过</th>
 							<th>罚时</th>
 							<th
@@ -317,7 +352,7 @@ const phaseName = { before: "报名中", live: "进行中", after: "已结束" }
 							<td v-if="detail.event.rated">
 								{{ row.rating == null ? "—" : Math.round(row.rating) }}
 							</td>
-							<td v-if="detail.event.rated && detail.phase === 'after'">
+							<td v-if="detail.event.rated && detail.phase === 'after' && !detail.frozen">
 								{{
 									row.delta == null || detail.ratingPending
 										? "—"
@@ -335,7 +370,9 @@ const phaseName = { before: "报名中", live: "进行中", after: "已结束" }
 					</tbody>
 				</table>
 			</div>
-			<p v-else class="activity-empty">暂无报名记录</p>
+			<p v-else class="activity-empty">
+				{{ detail.phase === "before" ? "比赛开始后显示榜单" : "暂无报名记录" }}
+			</p>
 		</section>
 	</template>
 </template>

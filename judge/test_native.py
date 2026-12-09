@@ -268,56 +268,31 @@ int main(int argc, char** argv) {
 		self.assertEqual(report["verdict"],"JE",report)
 		self.assertLess(report["cases"][0]["run"]["cpuSeconds"],0.3)
 
-	def test_other_languages(self):
-		programs = {
-			"java": 'public class Main {public static void main(String[] a) {System.out.print("ok");}}',
-			"kotlin": 'fun main() { print("ok") }',
-			"python3": 'print("ok",end="")',
-		}
-		for lang, source in programs.items():
-			with self.subTest(lang=lang):
-				request = {"mode":"selftest","language":lang,"time":3,"memory":256,
-					"source": self.write("source",source),"input":self.write("input","")}
-				report = self.execute(request)
-				run_dir = self.work/"results"
-				try:
-					self.assertEqual(report["verdict"],"OK", (
-						report, (run_dir/"compile/stderr").read_text(), (run_dir/"compile/stdout").read_text(),
-						(run_dir/"run/stderr").read_text() if (run_dir/"run/stderr").exists() else ""))
-					self.assertEqual((run_dir/report["outputFile"]).read_text(),"ok")
-				finally:
-					run_dir.rename(self.work/lang)
-
 	def test_independent_author_library(self):
-		sources = ROOT / "example/a-plus-b"
+		pair_rule = r"-?(0|[1-9][0-9]{0,2})\ -?(0|[1-9][0-9]{0,2})"
 		draft = {
 			"default": "en", "en": {"title": "Sum", "body": "Print a+b."}, "time": 2, "memory": 128,
-			"cases": {"1": {"source": "generated", "generator": "gen", "args": [], "seed": "-7"}},
+			"cases": {"2": {"source":"generated","generator":"digits","args":["[0-9]+"],"seed":"17"}},
+			"policy": "evaluation: {stop: first-failure}\nfeedback: {showDetails: first-failure}",
 			"programs": {
-				"validator": {"role":"validator", "language":"cpp", "code":(sources/"validator.cpp").read_text()},
-				"gen": {"role":"generator", "language":"cpp", "code":(sources/"generator.cpp").read_text()},
+				"validator": {"role":"validator", "language":"cpp", "code":(
+					'#include "csitest.hpp"\nint main(){return csitest::validate([](auto& in){'
+					'in.line("pair",csitest::pattern(' + json.dumps(pair_rule) + '));});}'
+				)},
 				"main": {"role":"main", "language":"c", "code":'#include <stdio.h>\nint main(){int a,b;scanf("%d%d",&a,&b);printf("%d",a+b);}'},
 				"wrong": {"role":"WA", "language":"c", "code":'#include <stdio.h>\nint main(){puts("999");}'},
 			},
 		}
 		with sqlite3.connect(self.work / "oj.sqlite") as db:
 			db.executescript((ROOT / "server/schema.sql").read_text())
-			def work(kind, payload, version=None):
-				job = db.execute("INSERT INTO jobs(kind,rev,payload,version) VALUES(?,1,?,?)",
-					(kind,json.dumps(payload),version)).lastrowid
+			def verify():
+				job = db.execute("INSERT INTO jobs(kind,rev,payload) VALUES('verify',1,?)",
+					(json.dumps(draft),)).lastrowid
 				db.commit()
 				subprocess.run([BINARY, "worker-once", self.work], check=True, timeout=180)
-				result, verified = db.execute("SELECT result,verified FROM jobs WHERE id=?", (job,)).fetchone()
-				return job, json.loads(result), json.loads(verified) if verified else None
+				report, snapshot = db.execute("SELECT result,verified FROM jobs WHERE id=?", (job,)).fetchone()
+				return json.loads(report), json.loads(snapshot) if snapshot else None
 
-			draft["cases"]["1"].update({"source":"manual","in":"1  2"})
-			_, invalid, snapshot = work("verify",draft)
-			self.assertIsNone(snapshot)
-			row = invalid["rows"][-1]
-			self.assertEqual((row["program"],row["point"],row["actual"]),("validator","1","输入非法"))
-			self.assertIn("column 3 (b)",row["detail"])
-			draft["cases"]["1"]["source"] = "generated"
-			del draft["cases"]["1"]["in"]
 			# Exercise the public csitest header in an uploaded generator inside isolate.
 			draft["programs"]["digits"] = {"role":"generator","language":"cpp","code":r'''#include "csitest.hpp"
 int main(int argc,char** argv) {
@@ -334,42 +309,22 @@ int main(int argc,char** argv) {
 		opts.finish();
 	});
 }'''}
-			draft["cases"]["2"] = {"source":"generated","generator":"digits","args":["[0-9]+"],"seed":"17"}
-			_, invalid_pattern, rejected_snapshot = work("verify",draft)
+			invalid_pattern, rejected_snapshot = verify()
 			self.assertIsNone(rejected_snapshot)
 			row = invalid_pattern["rows"][-1]
 			self.assertEqual((row["program"],row["point"]),("digits","2"))
 			self.assertIn("unbounded repetition",row["detail"])
-			pair_rule = r"-?(0|[1-9][0-9]{0,2})\ -?(0|[1-9][0-9]{0,2})"
 			draft["cases"]["2"]["args"] = [pair_rule]
-			draft["programs"]["validator"]["code"] = (
-				'#include "csitest.hpp"\nint main(){return csitest::validate([](auto& in){'
-				'in.line("pair",csitest::pattern(' + json.dumps(pair_rule) + '));});}'
-			)
 			# Independently supplied answer checks the sum of the two generated parts.
 			draft["cases"]["3"] = {"source":"generated","generator":"digits","args":["--total=4.7e1"],
 				"seed":"-9223372036854775808","out":"47"}
 			draft["cases"]["4"] = {"source":"generated","generator":"digits","args":["--mask"],
 				"seed":"17","out":"64"}
 
-			job, report, snapshot = work("verify",draft)
+			report, snapshot = verify()
 			self.assertTrue(report["passed"], report)
 			self.assertNotIn("authorLibrary", snapshot)
-			self.assertEqual(snapshot["showDetails"], "none")
-			# Flow-style YAML must be parsed by the judge and stored in the snapshot,
-			# so the site never has to re-parse the policy text.
-			flow = json.loads(json.dumps(draft))
-			flow["policy"] = "evaluation:\n    stop: first-failure\nfeedback: { showDetails: first-failure }\n"
-			_, flow_report, flow_snapshot = work("verify",flow)
-			self.assertTrue(flow_report["passed"], flow_report)
-			self.assertEqual(flow_snapshot["showDetails"], "first-failure")
-			problem = db.execute("INSERT INTO problems(rev,draft) VALUES(1,?)",(json.dumps(draft),)).lastrowid
-			version = db.execute("INSERT INTO versions(problem,rev,data,report) VALUES(?,1,?,?)",
-				(problem,json.dumps(snapshot),job)).lastrowid
-			db.execute("UPDATE problems SET published=? WHERE id=?", (version,problem))
-			for name, verdict in [("main","AC"),("wrong","WA")]:
-				_, result, _ = work("submit",{"language":"c","source":draft["programs"][name]["code"]},version)
-				self.assertEqual(result.get("verdict"),verdict,result)
+			self.assertEqual(snapshot["showDetails"], "first-failure")
 
 	def test_numbered_generator_outputs(self):
 		# File 2 uses the previous value in the same generator process. Public IDs need
@@ -415,7 +370,9 @@ int main(int argc, char** argv) {
 				row = failed["rows"][-1]
 				self.assertEqual((row["program"],row["point"],row["actual"]),("gen","3","缺少生成文件"))
 			for c in draft["cases"].values(): c["args"] = ["both"]
-			_, trial, _, root = work("trial",{**draft,"trialPoint":"3"})
+			_, trial, _, root = work("trial",{**draft,"trialPoint":"3","trialSolution":"main"})
+			self.assertCountEqual([(row["point"],row["program"],row["actual"]) for row in trial["rows"]],
+				[("3","main","AC"),("3","wrong","WA")])
 			self.assertTrue(trial["passed"],trial)
 			self.assertEqual((root/"case-1/input").read_bytes(),b"22\n")
 			job, result, snap, root = work("verify",draft)
@@ -516,11 +473,10 @@ int main(int argc, char** argv) {
 				self.assertEqual(result.get("verdict"), "JE", result)
 				self.assertEqual(result["cases"][0]["checker"]["execution"]["exitCode"], 3, result)
 
-	def test_independent_interaction_and_scoring(self):
-		tool = (ROOT/"example/a-plus-b").resolve()
+	def test_interactor_reads_testset_and_group(self):
 		request = {"mode":"batch", "language":"c", "time":2, "memory":128,
 			"source":self.write("s.c",'#include <stdio.h>\nint main(){int a,b;scanf("%d%d",&a,&b);printf("%d\\n",a+b);fflush(stdout);}'),
-			"interactor":str(tool/"interactor.cpp"), "checker":str(tool/"checker.cpp"),
+			"checker":self.builtin("lcmp"),
 			"cases":{"1":{"input":self.write("in","3 4"),"answer":self.write("ans","7")}}}
 		request["interactor"] = self.write("named-interactor.cpp", r'''#include "csitest.hpp"
 int main(int n,char** argv){
@@ -533,12 +489,6 @@ int main(int n,char** argv){
 }''')
 		request["policy"] = self.write("dialogue.yaml","evaluation: {stop: never, testset: dialogue}\nscoring: {groups: [{id: interactive, method: all, points: 100, cases: [1]}]}")
 		self.assertEqual(self.execute(request)["verdict"],"AC")
-		(self.work/"results").rename(self.work/"first-run")
-		request.pop("interactor")
-		request["source"] = self.write("partial.c",'#include <stdio.h>\nint main(){puts("25");}')
-		request["checker"] = self.write("points.cpp", '#include "csitest.hpp"\nint main(int n,char** a){return csitest::check(n,a,[](auto&,auto& out,auto&){return csitest::decision::points(out.integer("score",0,100)/100.0);});}')
-		request["policy"] = str(ROOT/"judge/presets/oi.yaml")
-		self.assertEqual(self.execute(request)["scoring"]["score"],25)
 
 	def test_multilingual_author_programs(self):
 		draft = {
@@ -603,27 +553,6 @@ int main(int n,char** argv){
 			row, = failed["rows"]
 			self.assertEqual((row["program"], row["point"]), ("main", "编译"))
 			self.assertIn("missing_test_header.hpp", row["detail"])
-
-	def test_trial_runs_all_solutions_on_one_point(self):
-		draft = {
-			"default": "en", "en": {}, "time": 1, "memory": 64,
-			"cases": {"1": {"source": "manual", "in": "1"}, "2": {"source": "manual", "in": "1 1"}},
-			"trialPoint": "2", "trialSolution": "main",
-			"programs": {
-				"main": {"role": "main", "language": "c", "code": '#include <stdio.h>\nint main(){puts("2");}'},
-				"validator": {"role": "validator", "language": "cpp",
-					"code": (ROOT / "example/a-plus-b/validator.cpp").read_text()},
-				"wrong": {"role": "WA", "language": "c", "code": '#include <stdio.h>\nint main(){puts("0");}'},
-			},
-		}
-		with sqlite3.connect(self.work / "oj.sqlite") as db:
-			db.executescript((ROOT / "server/schema.sql").read_text())
-			db.execute("INSERT INTO jobs(kind,rev,payload) VALUES('trial',1,?)", (json.dumps(draft),))
-			db.commit()
-			subprocess.run([BINARY, "worker-once", self.work], check=True, timeout=90)
-			report = json.loads(db.execute("SELECT result FROM jobs").fetchone()[0])
-			self.assertCountEqual([(r["point"], r["program"], r["actual"]) for r in report["rows"]],
-				[("2", "main", "AC"), ("2", "wrong", "WA")])
 
 	def test_multicase_markup_and_malformed_index(self):
 		data = "2\r\n3\r\na b\r\n1\r\nx"

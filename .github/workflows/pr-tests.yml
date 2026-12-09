@@ -15,7 +15,7 @@ jobs:
                   persist-credentials: false
             - uses: voidzero-dev/setup-vp@v1.22.0
               with:
-                  node-version-file: .node-version
+                  node-version: "26"
             - run: vp install --frozen-lockfile
             - name: Check, unit-test and build the site
               run: vp run verify
@@ -23,7 +23,7 @@ jobs:
             - name: Set up the judge environment
               run: |
                   sudo apt-get update
-                  sudo apt-get install -y build-essential cmake pkg-config libcap-dev libseccomp-dev libsystemd-dev libsqlite3-dev nlohmann-json3-dev libyaml-cpp-dev
+                  sudo apt-get install -y build-essential cmake pkg-config libcap-dev libseccomp-dev libsystemd-dev libsqlite3-dev nlohmann-json3-dev libyaml-cpp-dev libicu-dev libcurl4-openssl-dev
                   git clone --depth 1 --branch v2.7 https://github.com/ioi/isolate.git "$RUNNER_TEMP/isolate"
                   sudo make -C "$RUNNER_TEMP/isolate" install
                   # isolate 2.7 reads this account's subordinate UID/GID ranges at startup.
@@ -34,8 +34,10 @@ jobs:
                       exit 1
                   fi
                   sudo bash judge/install-toolchains.sh
-            - name: Build CatSilicide and test csitest
+            - name: Build the presentation service, CatSilicide and test csitest
               run: |
+                  cmake -S presentation -B presentation/build -DCMAKE_BUILD_TYPE=Release
+                  cmake --build presentation/build --parallel 2
                   cmake -S judge -B judge/build -DCMAKE_BUILD_TYPE=Release
                   cmake --build judge/build --parallel 2
                   ctest --test-dir judge/build --output-on-failure
@@ -45,6 +47,7 @@ jobs:
               run: |
                   vp run acceptance
                   node tests/contests.ts
+                  node tests/presentation-feed.ts
                   vp run test:recovery
 
             - name: Install Chromium for Playwright
@@ -54,6 +57,8 @@ jobs:
                   node tests/options.ts
                   node tests/announcements.ts
                   node tests/contest-messages.ts
+                  node tests/contest-publication.ts
+                  node tests/native-presentation.ts
                   node tests/problem-picker.ts
                   vp run test:studio
                   vp run browser
