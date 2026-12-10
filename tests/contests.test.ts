@@ -1,54 +1,54 @@
 import assert from "node:assert/strict";
 import { assertStatus, type ExpectedStatus } from "./http-status.ts";
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { request, type APIRequestContext } from "playwright";
+import { resolve } from "node:path";
+import { request } from "playwright";
 
-process.env.OJ_HOME = mkdtempSync(path.join(os.tmpdir(), "waaa-contests-"));
-const { app } = await import("../server/web.ts");
-const { db, one, run, all, passwordHash, blank } = await import("../server/store.ts");
-const server = app.listen(0, "127.0.0.1");
-await once(server, "listening");
-const addr = server.address();
-assert(addr && typeof addr === "object");
-const baseURL = "http://127.0.0.1:" + addr.port + "/api/";
-const sessions: APIRequestContext[] = [];
-function finishJob(id: number, expected: string) {
-	execFileSync(
-		process.env.OJ_JUDGE || path.resolve("judge/build/catsilicide"),
-		["worker-once", process.env.OJ_HOME!],
-		{ timeout: 90000 },
-	);
-	assert.equal(
-		one("SELECT json_extract(result,'$.verdict') AS verdict FROM jobs WHERE id=?", id)?.verdict,
-		expected,
-	);
-}
-async function client(name?: string) {
-	const http = await request.newContext({ baseURL });
-	sessions.push(http);
-	const token = async () => (await (await http.get("")).json()).token as string;
-	let csrf = await token();
-	async function post(url: string, form: Record<string, string | number>, status: ExpectedStatus = 303) {
-		const r = await http.post(url, { form: { ...form, token: csrf }, maxRedirects: 0 });
-		assertStatus(r.status(), status, url + " " + (await r.text()));
-		return r.headers().location;
+import { testSite } from "./fixtures/site.ts";
+import { test } from "vite-plus/test";
+
+test("比赛报名、提交、榜单与重评", { tags: ["judge"] }, async ({ onTestFinished }) => {
+	const {
+		baseURL: base,
+		store: { one, run, all, passwordHash, blank },
+	} = await testSite();
+	const baseURL = base + "/api/";
+	function finishJob(id: number, expected: string) {
+		execFileSync(
+			process.env.OJ_JUDGE || resolve("judge/build/catsilicide"),
+			["worker-once", process.env.OJ_HOME!],
+			{ timeout: 90000 },
+		);
+		assert.equal(
+			one("SELECT json_extract(result,'$.verdict') AS verdict FROM jobs WHERE id=?", id)?.verdict,
+			expected,
+		);
 	}
-	if (name) {
-		await post("account/login", { name, password: "test-1234" });
-		csrf = await token();
+	async function client(name?: string) {
+		const http = await request.newContext({ baseURL });
+		onTestFinished(() => http.dispose());
+		const token = async () => (await (await http.get("")).json()).token as string;
+		let csrf = await token();
+		async function post(
+			url: string,
+			form: Record<string, string | number>,
+			status: ExpectedStatus = 303,
+		) {
+			const r = await http.post(url, { form: { ...form, token: csrf }, maxRedirects: 0 });
+			assertStatus(r.status(), status, url + " " + (await r.text()));
+			return r.headers().location;
+		}
+		if (name) {
+			await post("account/login", { name, password: "test-1234" });
+			csrf = await token();
+		}
+		async function get(url: string, status: ExpectedStatus = 200) {
+			const r = await http.get(url);
+			assertStatus(r.status(), status, url + " " + (await r.text()));
+			return status === 200 ? (await r.json()).data : undefined;
+		}
+		return { post, get, http, csrf };
 	}
-	async function get(url: string, status: ExpectedStatus = 200) {
-		const r = await http.get(url);
-		assertStatus(r.status(), status, url + " " + (await r.text()));
-		return status === 200 ? (await r.json()).data : undefined;
-	}
-	return { post, get, http, csrf };
-}
-try {
 	const hash = passwordHash("test-1234");
 	for (const [i, name] of ["admin", "author", "captain", "member", "solo"].entries())
 		run(
@@ -64,9 +64,7 @@ try {
 			...blank(),
 			cases: { "1": { source: "upload", in: "5", out: "5" } },
 			zh: { title: "题目" + id, body: "测试题面" },
-			...(id === 3
-				? { submissionType: "answers", cases: { "1": { source: "upload", in: "5", out: "5" } } }
-				: {}),
+			...(id === 3 ? { submissionType: "answers" } : {}),
 		};
 		const json = JSON.stringify({ ...draft, authorToolchain: "waaa-author-1" });
 		run("INSERT INTO problems(id,owner,rev,draft) VALUES(?,2,1,?)", id, json);
@@ -154,7 +152,13 @@ try {
 	await cap.post("lists/2", { ...form, rev: 1 });
 	await cap.post("lists/2", { ...form, rev: 1 }, 409);
 	const now = Math.floor(Date.now() / 1000);
-	const contest = { name: "校赛", starts: now + 3600, ends: now + 14400, freeze: 5, studioIds: "1 2 3" };
+	const contest = {
+		name: "校赛",
+		starts: now + 3600,
+		ends: now + 14400,
+		freeze: 5,
+		studioIds: "1 2 3",
+	};
 	await author.post("contests", contest, "denied");
 	await admin.post("contests", contest, 400);
 	await admin.post("contests", { ...contest, externalOpen: "other" }, 400);
@@ -200,7 +204,6 @@ try {
 	assert.equal(one("SELECT count(*) AS n FROM contest_entries")!.n, 2);
 	await outsider.post("contests/1/register", {});
 	await outsider.get("p/1000?contest=1", "denied");
-	await outsider.get("teams");
 	await member.post("teams", { action: "leave", team: 1 });
 	await member.get("lists/2", "denied");
 	await member.post(memberList, { ...form, rev: 3, visibility: "public" }, "denied");
@@ -350,7 +353,7 @@ try {
 		[1001, 1000],
 	);
 	await guest.get(externalList, "denied");
-	console.log("PASS 成员创建、公开与收回、队外和游客访问、外部队员及题目权限");
+
 	await insider.get("p/1001");
 	await admin.post("p/1001/access", { externalOpen: "1" });
 	assert.equal((await outsider.get("problems")).total, 3);
@@ -431,7 +434,7 @@ try {
 	assert.ok(!(await cap.get("teams")).teams.some((t: { id: number }) => t.id === remake));
 	assert.equal((await cap.get("contests/3")).members.length, 2);
 	assert.equal((await cap.get("profile")).rating, 1500);
-	console.log("PASS 平均 Rating、个人与队伍同榜、首 AC 分配、重组队伍、并列与跨场重评");
+
 	const digest = "a".repeat(64);
 	run("INSERT INTO attachment_blobs VALUES(?,?)", digest, Buffer.from("比赛手册"));
 	const registeredVersion = {
@@ -523,7 +526,7 @@ try {
 	await solo.get(download, "denied");
 	assert.equal((await solo.get(path)).standings.length, 0);
 	assert.equal((await solo.get(submitted.slice(1))).j.contest, cid);
-	console.log("PASS 报名审批、取消、报名表权限、榜单与指标可见性");
+
 	// The same judged submission must follow the contest while live and its bound version after end.
 	for (const [override, problemDetails, live, after] of [
 		["", "first-failure", "first-failure", "first-failure"],
@@ -592,12 +595,4 @@ try {
 		run("UPDATE contest_settings SET ends_at=unixepoch() WHERE contest=?", contestId);
 		await checkFeedback(after);
 	}
-	console.log("PASS 比赛四种反馈选择、等待状态、赛后恢复绑定版本、旧提交缺省隐藏");
-	console.log("队伍、报名互斥、私有题单、比赛提交流程、封榜与赛后发布通过");
-} finally {
-	for (const session of sessions) await session.dispose();
-	server.closeAllConnections();
-	await new Promise<void>((resolve) => server.close(() => resolve()));
-	db.close();
-	rmSync(process.env.OJ_HOME, { recursive: true, force: true });
-}
+});

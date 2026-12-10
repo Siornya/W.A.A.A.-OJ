@@ -43,25 +43,12 @@ jobs:
                   ctest --test-dir judge/build --output-on-failure
             - name: Test the judge in isolate
               run: python3 judge/test_native.py judge/build/catsilicide -v
-            - name: Test HTTP acceptance, contests and recovery
-              run: |
-                  vp run acceptance
-                  node tests/contests.ts
-                  node tests/presentation-feed.ts
-                  vp run test:recovery
-
             - name: Install Chromium for Playwright
               run: vp exec playwright install --with-deps --only-shell chromium
-            - name: Test browser workflows
-              run: |
-                  node tests/options.ts
-                  node tests/announcements.ts
-                  node tests/contest-messages.ts
-                  node tests/contest-publication.ts
-                  node tests/native-presentation.ts
-                  node tests/problem-picker.ts
-                  vp run test:studio
-                  vp run browser
+            - name: Test HTTP and browser workflows
+              run: vp test run --tags-filter integration
+            - name: Test real judging and recovery
+              run: vp test run --tags-filter judge --no-file-parallelism
 
             - name: Test full and split release packages
               run: |

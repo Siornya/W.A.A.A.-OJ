@@ -1,23 +1,18 @@
 // Run against the built frontend with an isolated database.
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { chromium, type Page } from "playwright";
+import { type Page } from "playwright";
 import type { Pages } from "../src/types/page.ts";
 
-const home = mkdtempSync(path.join(tmpdir(), "oj-contest-messages-"));
-process.env.OJ_HOME = home;
-const { app } = await import("../server/web.ts");
-const { run, db, blank, passwordHash } = await import("../server/store.ts");
-const server = app.listen(0, "127.0.0.1");
-await once(server, "listening");
-const addr = server.address();
-assert(addr && typeof addr === "object");
-const baseURL = "http://127.0.0.1:" + addr.port;
-const browser = await chromium.launch();
-try {
+import { testSite, testBrowser } from "./fixtures/site.ts";
+import { test } from "vite-plus/test";
+
+test("比赛公告、提问与答复权限", { tags: ["integration"] }, async () => {
+	const {
+		baseURL,
+		store: { run, passwordHash },
+	} = await testSite();
+	const browser = await testBrowser();
+
 	const pw = "contest-messages-test";
 	const hash = passwordHash(pw);
 	for (const name of ["admin", "captain", "mate", "solo"])
@@ -29,15 +24,8 @@ try {
 			cid,
 		);
 	}
-	const draft = JSON.stringify({ ...blank(), zh: { title: "距离" } });
-	run("INSERT INTO problems(owner,rev,draft) VALUES(1,1,?)", draft);
-	run(
-		"INSERT INTO jobs(kind,problem,user,rev,payload,state,verified) VALUES('verify',1,1,1,?,'done',?)",
-		draft,
-		draft,
-	);
-	run("INSERT INTO versions(problem,rev,data,report) VALUES(1,1,?,1)", draft);
-	run("INSERT INTO contest_problems VALUES(1,1,1,0)");
+	const { addContestProblems } = await import("./fixtures/contest-history.ts");
+	addContestProblems(1, [1]);
 	run("INSERT INTO contest_entries(contest,name) VALUES(1,'队甲'),(1,'队乙')");
 	run("INSERT INTO contest_roster VALUES(1,1,2),(1,1,3),(1,2,4)");
 	async function client(name?: string, timezoneId?: string) {
@@ -207,11 +195,4 @@ try {
 	}
 	run("UPDATE contest_settings SET ends_at=unixepoch()-1 WHERE contest=1");
 	assert.equal(await send(solo, { action: "ask", body: "赛后问题" }), 409);
-	console.log("PASS 比赛公告、题目提问、队内私答、公开澄清、跨场隔离与报名权限");
-} finally {
-	await browser.close();
-	server.closeAllConnections();
-	server.close();
-	db.close();
-	rmSync(home, { recursive: true, force: true });
-}
+});

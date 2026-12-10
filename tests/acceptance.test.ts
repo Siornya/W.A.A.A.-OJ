@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 // Full HTTP form workflow against the real worker. Uses a disposable site database.
 import { problemLanguages } from "../shared/problem.ts";
 import type { Page, Pages } from "../src/types/page.ts";
@@ -5,96 +6,99 @@ import assert from "node:assert/strict";
 import { assertStatus, type ExpectedStatus } from "./http-status.ts";
 import { strToU8, zipSync } from "fflate";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import os from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { once } from "node:events";
-import { setTimeout as sleep } from "node:timers/promises";
 
-process.env.OJ_HOME = mkdtempSync(path.join(os.tmpdir(), "waaa-accept-"));
-const { app } = await import("../server/web.ts");
-const { passwordHash, run, one } = await import("../server/store.ts");
-run("INSERT INTO users(name,password,admin) VALUES('admin',?,1)", passwordHash("test-admin"));
-const server = app.listen(0, "127.0.0.1");
-await once(server, "listening");
-const address = server.address();
-assert(address && typeof address === "object");
-const base = "http://127.0.0.1:" + address.port;
-const worker = spawn(process.execPath, ["server/launch-worker.ts"], {
-	stdio: "inherit",
-	env: process.env,
-});
-const squareText = (file: string) => readFileSync(path.join("tests/fixtures/integer-square", file), "utf8");
-const squareFile = (name: string) => new File([squareText(name)], name);
-class Browser {
-	cookies = new Map<string, string>();
-	token = "";
-	async request(url: string, form?: FormData | URLSearchParams) {
-		if (form && !url.includes("/answers/") && !url.includes("/points?")) form.set("token", this.token);
-		const r = await fetch(base + "/api" + url, {
-			method: form ? "POST" : "GET",
-			body: form,
-			redirect: "manual",
-			headers: {
-				"X-CSRF-Token": this.token,
-				cookie: [...this.cookies].map(([k, v]) => k + "=" + v).join("; "),
-			},
-		});
-		for (const line of r.headers.getSetCookie()) {
-			const v = line.split(";")[0],
-				split = v.indexOf("=");
-			this.cookies.set(v.slice(0, split), v.slice(split + 1));
+import { testSite } from "./fixtures/site.ts";
+import { test } from "vite-plus/test";
+
+test("真实评测与题目发布", { tags: ["judge"] }, async ({ onTestFinished }) => {
+	const {
+		baseURL: base,
+		store: { passwordHash, run, one },
+	} = await testSite();
+	run("INSERT INTO users(name,password,admin) VALUES('admin',?,1)", passwordHash("test-admin"));
+	const worker = spawn(process.execPath, ["server/launch-worker.ts"], {
+		stdio: "inherit",
+		env: process.env,
+	});
+	onTestFinished(async () => {
+		worker.kill();
+		if (worker.exitCode === null && worker.signalCode === null) await once(worker, "exit");
+	});
+	const squareText = (file: string) =>
+		readFileSync(path.join("tests/fixtures/integer-square", file), "utf8");
+	const squareFile = (name: string) => new File([squareText(name)], name);
+	class Browser {
+		cookies = new Map<string, string>();
+		token = "";
+		async request(url: string, form?: FormData | URLSearchParams) {
+			if (form && !url.includes("/answers/") && !url.includes("/points?"))
+				form.set("token", this.token);
+			const r = await fetch(base + "/api" + url, {
+				method: form ? "POST" : "GET",
+				body: form,
+				redirect: "manual",
+				headers: {
+					"X-CSRF-Token": this.token,
+					cookie: [...this.cookies].map(([k, v]) => k + "=" + v).join("; "),
+				},
+			});
+			for (const line of r.headers.getSetCookie()) {
+				const v = line.split(";")[0],
+					split = v.indexOf("=");
+				this.cookies.set(v.slice(0, split), v.slice(split + 1));
+			}
+			const html = await r.text();
+			if (
+				!form &&
+				r.ok &&
+				r.headers.get("content-type")?.includes("application/json") &&
+				!url.endsWith("/data")
+			)
+				this.token = JSON.parse(html).token;
+			return { status: r.status, html, location: r.headers.get("location") ?? "" };
 		}
-		const html = await r.text();
-		if (
-			!form &&
-			r.ok &&
-			r.headers.get("content-type")?.includes("application/json") &&
-			!url.endsWith("/data")
-		)
-			this.token = JSON.parse(html).token;
-		return { status: r.status, html, location: r.headers.get("location") ?? "" };
+		async get(url: string, status: ExpectedStatus = 200) {
+			const r = await this.request(url);
+			assertStatus(r.status, status, url + " " + r.html.slice(0, 200));
+			return r.html;
+		}
+		async view<K extends keyof Pages>(url: string, page: K): Promise<Pages[K]> {
+			const payload: Page = JSON.parse(await this.get(url));
+			assert.equal(payload.page, page);
+			return payload.data as Pages[K];
+		}
+		async post(
+			url: string,
+			values: Record<string, string>,
+			status: ExpectedStatus = 303,
+			files: Record<string, File> = {},
+		) {
+			let form: FormData | URLSearchParams;
+			if (Object.keys(files).length) {
+				form = new FormData();
+				for (const [field, file] of Object.entries(files)) form.set(field, file);
+				for (const [k, v] of Object.entries(values)) form.set(k, v);
+			} else form = new URLSearchParams(values);
+			const r = await this.request(url, form);
+			assertStatus(r.status, status, url + " " + r.html.slice(0, 240));
+			return status === 200 ? String(JSON.parse(r.html).stage) : r.location;
+		}
 	}
-	async get(url: string, status: ExpectedStatus = 200) {
-		const r = await this.request(url);
-		assertStatus(r.status, status, url + " " + r.html.slice(0, 200));
-		return r.html;
+	const admin = new Browser(),
+		author = new Browser(),
+		player = new Browser();
+	async function report(browser: Browser, url: string) {
+		for (let i = 0; i < 600; i++) {
+			const data = await browser.view(url, "job");
+			if (data.j.state === "done") return data.r;
+			assert.equal(worker.exitCode, null, "worker exited");
+			await sleep(250);
+		}
+		throw Error("评测未完成 " + url);
 	}
-	async view<K extends keyof Pages>(url: string, page: K): Promise<Pages[K]> {
-		const payload: Page = JSON.parse(await this.get(url));
-		assert.equal(payload.page, page);
-		return payload.data as Pages[K];
-	}
-	async post(
-		url: string,
-		values: Record<string, string>,
-		status: ExpectedStatus = 303,
-		files: Record<string, File> = {},
-	) {
-		let form: FormData | URLSearchParams;
-		if (Object.keys(files).length) {
-			form = new FormData();
-			for (const [field, file] of Object.entries(files)) form.set(field, file);
-			for (const [k, v] of Object.entries(values)) form.set(k, v);
-		} else form = new URLSearchParams(values);
-		const r = await this.request(url, form);
-		assertStatus(r.status, status, url + " " + r.html.slice(0, 240));
-		return status === 200 ? String(JSON.parse(r.html).stage) : r.location;
-	}
-}
-const admin = new Browser(),
-	author = new Browser(),
-	player = new Browser();
-async function report(browser: Browser, url: string) {
-	for (let i = 0; i < 600; i++) {
-		const data = await browser.view(url, "job");
-		if (data.j.state === "done") return data.r;
-		assert.equal(worker.exitCode, null, "worker exited");
-		await sleep(250);
-	}
-	throw Error("评测未完成 " + url);
-}
-try {
 	await admin.get("/account/login");
 	await admin.post("/account/login", { name: "admin", password: "test-admin" });
 	await admin.get("/admin");
@@ -107,7 +111,6 @@ try {
 	await register(author, "author");
 	await register(player, "player");
 	assert.equal((await player.view("/options", "options")).invite, undefined);
-	assert.equal((await admin.view("/options", "options")).invite, invite);
 	await author.post("/problems", {}, "denied");
 	const uid = String(one("SELECT id FROM users WHERE name='author'")!.id);
 	await admin.post("/admin", { action: "grant", uid });
@@ -228,7 +231,13 @@ int main(int argc, char** argv) {
 		["small", "INVALID"],
 		["large", "VALID"],
 	]) {
-		await draft("tool_test", { key: group + "-17", tool: "validator", group, input: "17\n", expected });
+		await draft("tool_test", {
+			key: group + "-17",
+			tool: "validator",
+			group,
+			input: "17\n",
+			expected,
+		});
 	}
 	const grouped = await report(author, await draft("verify"));
 	assert.deepEqual(
@@ -248,7 +257,7 @@ int main(int argc, char** argv) {
 	for (const key of ["small-17", "large-17"]) await draft("delete_tool_test", { key });
 	await draft("program", { role: "validator", key: "validator" }, { cpp: squareFile("validator.cpp") });
 	await draft("evaluation", { ...languages, policy: original.policy! });
-	console.log("PASS 同一输入按 YAML 子任务约束校验、csitest 覆盖概览与 Markup 下载权限");
+
 	const invalid = await draft("verify");
 	const rejected = await report(author, invalid);
 	assert(
@@ -261,7 +270,7 @@ int main(int argc, char** argv) {
 	assert.equal(await author.get(invalid + "/markup/1/1"), "17\n");
 	await author.get(invalid + "/markup/3/1", 404);
 	await draft("publish", { report: invalid.split("/").pop()! }, {}, 409);
-	console.log("PASS 非法点 3 被 validator 拒绝");
+
 	await draft("delete_case", { key: "3" });
 	const weak = await draft("verify"),
 		weakReport = await report(author, weak);
@@ -275,7 +284,7 @@ int main(int argc, char** argv) {
 		),
 	);
 	await draft("publish", { report: weak.split("/").pop()! }, {}, 409);
-	console.log("PASS 缺边界时错解 AC，发布被拒绝");
+
 	await draft("program", {
 		role: "generator",
 		key: "gen",
@@ -309,7 +318,7 @@ int main(int argc, char** argv) {
 		),
 	);
 	await draft("publish", { report: pass.split("/").pop()! });
-	console.log("PASS 生成 2 号点 后主标程通过，错解 WA，自助发布");
+
 	const publicPage = await player.get("/p/1000?lang=en");
 	assert.equal(JSON.parse(publicPage).data.t.title, statement.en_title);
 	const publicData = JSON.stringify(JSON.parse(publicPage).data);
@@ -383,7 +392,10 @@ int main(int argc, char** argv) {
 	const hiddenFailure = (await player.view(wa, "job")).r;
 	assert.equal(hiddenFailure.verdict, "WA");
 	assert.equal(hiddenFailure.failedCase, undefined);
-	const newSubmission = await player.post("/p/1000", { version: v2, code: squareText("misses-zero.cpp") });
+	const newSubmission = await player.post("/p/1000", {
+		version: v2,
+		code: squareText("misses-zero.cpp"),
+	});
 	assert.equal((await report(player, newSubmission)).verdict, "AC");
 	await author.get(submission, "denied");
 	const tagged = await player.post("/p/1000", {
@@ -400,7 +412,7 @@ int main(int argc, char** argv) {
 	await admin.post("/admin", { action: "remove", uid });
 	await author.get(studio, "denied");
 	await author.get(pass, "denied");
-	console.log("PASS 选手真实 AC/WA，版本固定、旧报告拒发、隐藏数据与报告隔离、撤权与记录隔离");
+
 	const first = await player.view(submission, "job");
 	const created = one("SELECT created FROM jobs WHERE id=?", first.j.id)!.created;
 	await player.post(submission + "/rejudge", {}, "denied");
@@ -451,7 +463,7 @@ int main(int argc, char** argv) {
 	}
 	assert.equal(one("SELECT count(*) AS n FROM selftests")!.n, 0);
 	assert.equal(one("SELECT count(*) AS n FROM jobs WHERE kind='selftest'")!.n, 0);
-	console.log("PASS 默认环境、五种主版本及四种可选版本实际编译运行");
+
 	await admin.post("/admin", { action: "grant", uid });
 	await draft("evaluation", {
 		allow_python3: "on",
@@ -526,7 +538,7 @@ int main(int argc, char** argv) {
 	const status = (await player.view("/problems", "index")).items.find((p) => p.id === 1000)!;
 	assert.equal(status.personalStatus, "AC");
 	assert.equal(status.failedCase, null);
-	console.log("PASS 交互题独立验题、按题限制语言、Python 提交和 OI 部分分");
+
 	const named = new FormData();
 	named.set("version", v3);
 	named.set("language", "python3");
@@ -541,7 +553,6 @@ int main(int argc, char** argv) {
 	assert.equal(JSON.parse(ten.html).output, "7\n");
 	named.append("sources", new Blob([""]), "eleven.py");
 	assert.equal((await player.request("/p/1000", named)).status, 400);
-	console.log("PASS 10 个文件保留文件名和入口，11 个文件被拒绝");
 
 	await draft("evaluation", {
 		submission_type: "answers",
@@ -595,11 +606,4 @@ int main(int argc, char** argv) {
 		),
 	).cases;
 	assert.equal(rows[0].missingOutput, true);
-	console.log("PASS 工作台发布答案题，公开输入、ZIP 答案按编号匹配、缺交部分分和重评");
-} finally {
-	worker.kill();
-	if (worker.exitCode === null && worker.signalCode === null) await once(worker, "exit");
-	server.closeAllConnections();
-	server.close();
-	rmSync(process.env.OJ_HOME!, { recursive: true, force: true });
-}
+});

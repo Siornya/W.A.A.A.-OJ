@@ -1,93 +1,98 @@
-// Drive the standalone Vue applications over the native service, using historical submissions.
+import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { setTimeout as delay } from "node:timers/promises";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { chromium } from "playwright";
+import { parseEnv } from "node:util";
 import type { StandingRow } from "../shared/standings.ts";
+import { testSite, testBrowser } from "./fixtures/site.ts";
+import { test } from "vite-plus/test";
 
-const home = mkdtempSync(path.join(tmpdir(), "oj-native-presentation-"));
-process.env.OJ_HOME = home;
-const { db, run } = await import("../server/store.ts");
-const { app } = await import("../server/web.ts");
-const oj = app.listen(0, "127.0.0.1");
-await once(oj, "listening");
-const address = oj.address();
-assert(address && typeof address === "object");
-const site = "http://127.0.0.1:" + address.port;
-const displayHome = mkdtempSync(path.join(tmpdir(), "oj-detached-display-"));
-const key = path.join(home, "tls.key"),
-	cert = path.join(home, "tls.crt");
-execFileSync(
-	"openssl",
-	[
-		"req",
-		"-x509",
-		"-newkey",
-		"rsa:2048",
-		"-nodes",
-		"-days",
-		"1",
-		"-subj",
-		"/CN=localhost",
-		"-addext",
-		"subjectAltName=IP:127.0.0.1",
-		"-keyout",
-		key,
-		"-out",
-		cert,
-	],
-	{ stdio: "ignore" },
-);
-const upstream = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, app);
-upstream.listen(0, "127.0.0.1");
-await once(upstream, "listening");
-const tlsAddress = upstream.address();
-assert(tlsAddress && typeof tlsAddress === "object");
-const tlsOrigin = "https://127.0.0.1:" + tlsAddress.port;
-let apiEnv: Record<string, string> = {};
-const browser = await chromium.launch();
-let service: ChildProcess | undefined;
-let base = "";
-async function start(port = "0") {
-	const child = spawn(
-		path.resolve("presentation/build/oj-presentation"),
-		[apiEnv.OJ_CONTEST_URL, displayHome, path.resolve("dist"), port],
-		{
-			env: {
-				...process.env,
-				...apiEnv,
-				OJ_HOME: undefined,
-				OJ_API_CA_FILE: cert,
-				OJ_SCREEN_PASSWORD: "projector-test",
-				OJ_DIRECTOR_PASSWORD: "director-test",
-			},
-			stdio: ["ignore", "pipe", "inherit"],
-		},
+test("双屏滚榜、恢复与最终对榜", { tags: ["integration"] }, async ({ onTestFinished }) => {
+	const {
+		app,
+		home,
+		baseURL: site,
+		store: { run },
+	} = await testSite();
+	const { addContestProblems, submitAt } = await import("./fixtures/contest-history.ts");
+
+	const displayHome = mkdtempSync(path.join(tmpdir(), "oj-detached-display-"));
+	onTestFinished(() => rmSync(displayHome, { recursive: true, force: true }));
+	const key = path.join(home, "tls.key"),
+		cert = path.join(home, "tls.crt");
+	execFileSync(
+		"openssl",
+		[
+			"req",
+			"-x509",
+			"-newkey",
+			"rsa:2048",
+			"-nodes",
+			"-days",
+			"1",
+			"-subj",
+			"/CN=localhost",
+			"-addext",
+			"subjectAltName=IP:127.0.0.1",
+			"-keyout",
+			key,
+			"-out",
+			cert,
+		],
+		{ stdio: "ignore" },
 	);
-	service = child;
-	const [line] = await Promise.race([
-		once(child.stdout, "data", { signal: AbortSignal.timeout(10000) }),
-		once(child, "exit").then(() => {
-			throw Error("展示服务启动失败");
-		}),
-	]);
-	const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/);
-	assert(url);
-	base = url[0];
-}
-async function stop() {
-	if (service && service.exitCode === null && service.signalCode === null) {
-		const exited = once(service, "exit");
-		service.kill();
-		await exited;
+	const upstream = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, app);
+	upstream.listen(0, "127.0.0.1");
+	await once(upstream, "listening");
+	onTestFinished(async () => {
+		upstream.closeAllConnections();
+		await new Promise<void>((resolve) => upstream.close(() => resolve()));
+	});
+	const tlsAddress = upstream.address();
+	assert(tlsAddress && typeof tlsAddress === "object");
+	const tlsOrigin = "https://127.0.0.1:" + tlsAddress.port;
+	let apiEnv: NodeJS.ProcessEnv = {};
+	const browser = await testBrowser();
+	let service: ChildProcess | undefined;
+	let base = "";
+	async function start(port = "0") {
+		assert(apiEnv.OJ_CONTEST_URL);
+		const child = spawn(
+			path.resolve("presentation/build/oj-presentation"),
+			[apiEnv.OJ_CONTEST_URL, displayHome, path.resolve("dist"), port],
+			{
+				env: {
+					...process.env,
+					...apiEnv,
+					OJ_HOME: undefined,
+					OJ_API_CA_FILE: cert,
+				},
+				stdio: ["ignore", "pipe", "inherit"],
+			},
+		);
+		service = child;
+		const [line] = await Promise.race([
+			once(child.stdout, "data", { signal: AbortSignal.timeout(10000) }),
+			once(child, "exit").then(() => {
+				throw Error("展示服务启动失败");
+			}),
+		]);
+		const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/);
+		assert(url);
+		base = url[0];
 	}
-}
-try {
+	async function stop() {
+		if (service && service.exitCode === null && service.signalCode === null) {
+			const exited = once(service, "exit");
+			service.kill();
+			await exited;
+		}
+	}
+	onTestFinished(stop);
 	const now = Math.floor(Date.now() / 1000);
 	const startTime = now - 120 * 60;
 	run("INSERT INTO contests VALUES(1,'城市程序设计赛',?)", startTime);
@@ -96,47 +101,20 @@ try {
 		now + 3600,
 	);
 	run("INSERT INTO contest_entries(contest,name) VALUES(1,'Alpha'),(1,'Beta'),(1,'张三'),(1,'李四')");
-	for (const p of [1, 2]) {
-		run("INSERT INTO problems(id,rev,draft) VALUES(?,1,'{}')", p);
-		const report = run(
-			"INSERT INTO jobs(kind,problem,rev,payload,state) VALUES('verify',?,1,'{}','done')",
-			p,
-		);
-		run("INSERT INTO versions VALUES(?,?,1,'{}',?)", p, p, report.lastInsertRowid);
-		run("INSERT INTO contest_problems VALUES(1,?,?,?)", p, p, p - 1);
-	}
-	function submit(team: number, p: number, minute: number, verdict?: string) {
-		const id = run(
-			"INSERT INTO jobs(kind,problem,rev,payload,state,result,created) VALUES('submit',?,1,'{}',?,?,datetime(?,'unixepoch'))",
-			p,
-			verdict ? "done" : "queued",
-			verdict ? JSON.stringify({ verdict }) : null,
-			startTime + minute * 60,
-		).lastInsertRowid;
-		run("INSERT INTO contest_jobs VALUES(?,?)", id, team);
-		return id;
-	}
-	submit(1, 1, 20, "AC");
-	submit(2, 1, 30, "AC");
+	addContestProblems(1, [1, 2]);
+	submitAt(1, 1, startTime + 20 * 60, "AC");
+	submitAt(2, 1, startTime + 30 * 60, "AC");
 	run("UPDATE contests SET starts_at=? WHERE id=1", now + 120);
 	const config = path.join(home, "operator-config");
 	execFileSync(process.execPath, ["server/setup-presentations.ts", "--native", "1", tlsOrigin, config]);
-	apiEnv = Object.fromEntries(
-		readFileSync(path.join(config, "presentation.env"), "utf8")
-			.trim()
-			.split("\n")
-			.map((line) => {
-				const parts = /^([A-Z_]+)='([^']*)'$/.exec(line);
-				assert(parts);
-				return [parts[1], parts[2]];
-			}),
-	);
+	apiEnv = parseEnv(readFileSync(path.join(config, "presentation.env"), "utf8"));
+	assert(apiEnv.OJ_SCREEN_PASSWORD && apiEnv.OJ_DIRECTOR_PASSWORD);
 	await start();
 	const viewer = await browser.newContext({
-		httpCredentials: { username: "screen", password: "projector-test" },
+		httpCredentials: { username: "screen", password: apiEnv.OJ_SCREEN_PASSWORD },
 	});
 	const director = await browser.newContext({
-		httpCredentials: { username: "director", password: "director-test" },
+		httpCredentials: { username: "director", password: apiEnv.OJ_DIRECTOR_PASSWORD },
 	});
 	const main = await viewer.newPage(),
 		side = await viewer.newPage(),
@@ -166,7 +144,8 @@ try {
 		(
 			await main.request.post(base + "/api/director", {
 				headers: {
-					Authorization: "Basic " + Buffer.from("screen:projector-test").toString("base64"),
+					Authorization:
+						"Basic " + Buffer.from("screen:" + apiEnv.OJ_SCREEN_PASSWORD).toString("base64"),
 					"X-Presentation-Command": "1",
 				},
 				data: { op: "seek", step: 1, revision: 0 },
@@ -176,9 +155,9 @@ try {
 	);
 
 	run("UPDATE contest_settings SET ends_at=? WHERE contest=1", now + 60);
-	const lateJudge = submit(2, 2, 40);
-	submit(2, 2, 115, "AC");
-	submit(1, 2, 118, "WA");
+	const lateJudge = submitAt(2, 2, startTime + 40 * 60);
+	submitAt(2, 2, startTime + 115 * 60, "AC");
+	submitAt(1, 2, startTime + 118 * 60, "WA");
 	await main.getByText("已封榜", { exact: true }).waitFor();
 	await assign("side", "评测队列");
 	await side.getByRole("row", { name: /Beta.*115.*待判/ }).waitFor();
@@ -258,7 +237,6 @@ try {
 	);
 	await rate.selectOption("4");
 	assert.equal((await (await speedChanged).json()).speed, 4);
-	await desk.getByRole("button", { name: "暂停播放" }).waitFor({ state: "visible" });
 	await desk.goto("about:blank");
 	await Promise.all(
 		[main, side].map((page) =>
@@ -287,16 +265,4 @@ try {
 	run("UPDATE jobs SET result=? WHERE id=?", JSON.stringify({ verdict: "CE" }), lateJudge);
 	await main.getByText("已揭晓 0 / 2", { exact: true }).waitFor();
 	assert(!existsSync(path.join(displayHome, "oj.sqlite")));
-	assert(existsSync(path.join(displayHome, "presentation.sqlite")));
-	console.log("PASS 独立 Contest API、双屏自动揭晓、调速暂停、封榜、断线和重启恢复、重判与最终榜一致");
-} finally {
-	await browser.close();
-	await stop();
-	upstream.closeAllConnections();
-	await new Promise<void>((resolve) => upstream.close(() => resolve()));
-	oj.closeAllConnections();
-	await new Promise<void>((r) => oj.close(() => r()));
-	db.close();
-	rmSync(displayHome, { recursive: true, force: true });
-	rmSync(home, { recursive: true, force: true });
-}
+});

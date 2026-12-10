@@ -1,21 +1,13 @@
-// Exercise the built forms without changing the local site's problem sets.
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { chromium } from "playwright";
+import { testSite, testBrowser, submitLogin } from "./fixtures/site.ts";
+import { test } from "vite-plus/test";
 
-const home = mkdtempSync(path.join(tmpdir(), "oj-problem-picker-"));
-process.env.OJ_HOME = home;
-const { app } = await import("../server/web.ts");
-const { run, all, db, blank, passwordHash } = await import("../server/store.ts");
-const server = app.listen(0, "127.0.0.1");
-await once(server, "listening");
-const addr = server.address();
-assert(addr && typeof addr === "object");
-const browser = await chromium.launch();
-try {
+test("比赛与题单选题、访客可见范围和题单删除", { tags: ["integration"] }, async () => {
+	const {
+		baseURL,
+		store: { run, all, blank, passwordHash },
+	} = await testSite();
+	const browser = await testBrowser();
 	run("INSERT INTO users(id,name,password,admin) VALUES(1,'admin',?,1)", passwordHash("picker-pass"));
 	for (const [index, title] of ["潮汐", "折线", "距离"].entries()) {
 		const data = JSON.stringify({ ...blank(), zh: { title } });
@@ -35,11 +27,9 @@ try {
 		);
 		run("UPDATE problems SET published=? WHERE id=?", version.lastInsertRowid, id);
 	}
-	const page = await browser.newPage({ baseURL: "http://127.0.0.1:" + addr.port });
+	const page = await browser.newPage({ baseURL });
 	await page.goto("/account/login");
-	await page.getByLabel("账号", { exact: true }).fill("admin");
-	await page.getByLabel("密码").fill("picker-pass");
-	await page.getByRole("button", { name: "确认" }).click();
+	await submitLogin(page, "admin", "picker-pass");
 	await page.waitForURL((url) => !url.pathname.startsWith("/account/login"));
 
 	await page.goto("/p/1001");
@@ -80,25 +70,10 @@ try {
 			await page.getByLabel("结束时间").fill(year + "-06-01T12:00");
 		}
 		const search = page.getByRole("combobox", { name: contest ? "搜索赛题" : "搜索题目" });
-		await search.fill("潮");
-		await page.getByRole("option", { name: /潮汐/ }).click();
-		await search.fill("P1001");
-		await search.press("ArrowDown");
-		await search.press("Enter");
-		await search.fill("距离");
-		await search.press("Escape");
-		await search.press("ArrowDown");
-		await search.press("Enter");
-		await page
-			.getByRole("listitem")
-			.filter({ hasText: "折线" })
-			.getByRole("button", { name: "删除" })
-			.click();
-		await page
-			.getByRole("listitem")
-			.filter({ hasText: "距离" })
-			.getByRole("button", { name: "上移" })
-			.click();
+		for (const title of ["距离", "潮汐"]) {
+			await search.fill(title[0]);
+			await page.getByRole("option").filter({ hasText: title }).click();
+		}
 		await page.getByRole("button", { name: "创建" + kind, exact: true }).click();
 		await page.waitForURL("**" + route + "/1");
 		const table = contest ? "contest_problems" : "list_problems";
@@ -107,7 +82,6 @@ try {
 			[3, 1],
 		);
 	}
-	const baseURL = new URL(page.url()).origin;
 	const token = (await (await page.request.get("/api/lists")).json()).token;
 	const start = Math.floor(Date.now() / 1000) + 3600;
 	const created = await page.request.post("/api/contests", {
@@ -154,9 +128,7 @@ try {
 		await guest.waitForURL("**/account/login?reason=required");
 	}
 	run("INSERT INTO users(name,password,external) VALUES('reader',?,1)", passwordHash("reader-pass"));
-	await guest.getByLabel("账号", { exact: true }).fill("reader");
-	await guest.getByLabel("密码").fill("reader-pass");
-	await guest.getByRole("button", { name: "确认" }).click();
+	await submitLogin(guest, "reader", "reader-pass");
 	await guest.waitForURL("**/contests");
 	await guest.getByRole("link", { name: "题单", exact: true }).click();
 	await guest.getByRole("cell", { name: "公开", exact: true }).waitFor();
@@ -175,8 +147,11 @@ try {
 	await editList.click();
 	const selected = page.locator("ol").getByRole("listitem");
 	await selected.filter({ hasText: "潮汐" }).getByRole("button", { name: "删除" }).click();
-	await page.getByRole("combobox", { name: "搜索题目" }).fill("折线");
-	await page.getByRole("option", { name: /折线/ }).click();
+	const search = page.getByRole("combobox", { name: "搜索题目" });
+	await search.fill("P1001");
+	await search.press("Escape");
+	await search.press("ArrowDown");
+	await search.press("Enter");
 	await selected.filter({ hasText: "折线" }).getByRole("button", { name: "上移" }).click();
 	await page.getByRole("button", { name: "保存题单" }).click();
 	await page.getByRole("link", { name: "折线" }).waitFor();
@@ -199,11 +174,4 @@ try {
 	});
 	assert.equal(replacement.status(), 303);
 	assert.equal((await page.request.get("/api/lists/1")).status(), 404);
-	console.log("PASS 比赛与题单选题、访客可见范围、题单登录和删除");
-} finally {
-	await browser.close();
-	server.closeAllConnections();
-	await new Promise<void>((resolve) => server.close(() => resolve()));
-	db.close();
-	rmSync(home, { recursive: true, force: true });
-}
+});

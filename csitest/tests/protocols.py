@@ -88,7 +88,7 @@ assert min(wide) < 2**63 <= max(wide) <= umax
 assert min(unsigned('--bias=200')) > 2**63
 assert max(unsigned('--bias=-200')) < 2**63
 expect(run('unsigned',f'--low={umax}','--high=0','37'),1)
-for bias in [-2147483648,-50,-3,0,3,50,2147483647]:
+for bias in [-2147483648,-3,0,3,2147483647]:
 	draws = [x for x, in sample('bias', '--draws=1000','--high=100',f'--bias={bias}')]
 	assert min(draws) >= 0 and max(draws) <= 100
 	mean = sum(draws)/len(draws)

@@ -1,27 +1,21 @@
 // Exercise account settings in a temporary site without a judge worker.
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import sharp from "sharp";
-import { chromium } from "playwright";
 
-const home = mkdtempSync(path.join(tmpdir(), "waaa-options-"));
-process.env.OJ_HOME = home;
-const { app } = await import("../server/web.ts");
-const { db, one, run, passwordHash } = await import("../server/store.ts");
-const password = "settings-pass";
-const hash = passwordHash(password);
-for (const name of ["owner", "other"])
-	run("INSERT INTO users(name,password,admin) VALUES(?,?,1)", name, hash);
-const server = app.listen(0, "127.0.0.1");
-await once(server, "listening");
-const address = server.address();
-assert(address && typeof address === "object");
-const browser = await chromium.launch();
-try {
-	const baseURL = "http://127.0.0.1:" + address.port;
+import { testSite, testBrowser, submitLogin } from "./fixtures/site.ts";
+import { test } from "vite-plus/test";
+
+test("账号设置、邀请码与会话", { tags: ["integration"] }, async () => {
+	const {
+		baseURL,
+		store: { one, run, passwordHash },
+	} = await testSite();
+	const browser = await testBrowser();
+
+	const password = "settings-pass";
+	const hash = passwordHash(password);
+	for (const name of ["owner", "other"])
+		run("INSERT INTO users(name,password,admin) VALUES(?,?,1)", name, hash);
 	const owner = await browser.newPage({ baseURL });
 	await owner.goto("/profile");
 	await owner.waitForURL("**/account/login?reason=required");
@@ -29,9 +23,7 @@ try {
 	await requiredNotice.waitFor();
 	await requiredNotice.waitFor({ state: "hidden", timeout: 8000 });
 	await owner.goto("/account/login");
-	await owner.getByLabel("账号", { exact: true }).fill("owner");
-	await owner.getByLabel("密码").fill("incorrect");
-	await owner.getByRole("button", { name: "确认" }).click();
+	await submitLogin(owner, "owner", "incorrect");
 	const loginError = owner.getByRole("alert");
 	await loginError.waitFor();
 	assert.equal(new URL(owner.url()).pathname, "/account/login");
@@ -161,9 +153,7 @@ try {
 	assert.equal((await account("login", { name: "guest", password })).status(), 303);
 	const guest = await browser.newPage({ baseURL });
 	await guest.goto("/account/login");
-	await guest.getByLabel("账号", { exact: true }).fill("guest");
-	await guest.getByLabel("密码", { exact: true }).fill(password);
-	await guest.getByRole("button", { name: "确认" }).click();
+	await submitLogin(guest, "guest", password);
 	await guest.getByRole("link", { name: "选项", exact: true }).click();
 	const avatarFile = guest.getByLabel("头像图片");
 	const saveAvatar = guest.getByRole("button", { name: "保存头像" });
@@ -222,11 +212,4 @@ try {
 	assert.equal((await account("login", { name: "guest", password: newPassword })).status(), 303);
 	assert.equal((await getSession()).user.id, guestSession.user.id);
 	assert.equal((await account("login", { name: "renamed", password })).status(), 303);
-	console.log("PASS 邀请码更新、冲突与权限，改名登录，改密拒绝无效输入、旧密码及旧会话");
-} finally {
-	await browser.close();
-	server.closeAllConnections();
-	server.close();
-	db.close();
-	rmSync(home, { recursive: true, force: true });
-}
+});

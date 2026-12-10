@@ -1,25 +1,22 @@
 // Browser and HTTP regressions using an isolated site database.
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { strToU8, zipSync, type Zippable } from "fflate";
 import MarkdownIt from "markdown-it";
-import { chromium } from "playwright";
 import type { Draft } from "../shared/problem.ts";
 
-const home = mkdtempSync(path.join(tmpdir(), "waaa-studio-"));
-process.env.OJ_HOME = home;
-const { app } = await import("../server/web.ts");
-const { blank, db, run, one, passwordHash } = await import("../server/store.ts");
-const server = app.listen(0, "127.0.0.1");
-await once(server, "listening");
-const address = server.address();
-assert(address && typeof address !== "string");
-const base = "http://127.0.0.1:" + address.port;
-const browser = await chromium.launch();
-try {
+import { testSite, testBrowser, submitLogin } from "./fixtures/site.ts";
+import { test } from "vite-plus/test";
+
+test("出题工作台编辑、验题与发布", { tags: ["integration"] }, async () => {
+	const {
+		home,
+		baseURL: base,
+		store: { blank, db, run, one, passwordHash },
+	} = await testSite();
+	const browser = await testBrowser();
+
 	const context = await browser.newContext();
 	const page = await context.newPage();
 	page.setDefaultTimeout(6000);
@@ -51,9 +48,7 @@ try {
 	);
 	run("INSERT INTO problems(id,rev,draft,owner) VALUES(1,1,?,1)", raw);
 	await page.goto(base + "/account/login");
-	await page.getByLabel("账号", { exact: true }).fill("author");
-	await page.getByLabel("密码").fill("studio-test");
-	await page.getByRole("button", { name: "确认" }).click();
+	await submitLogin(page, "author", "studio-test");
 	await page.waitForURL(base + "/");
 	await open();
 	const token = String((await (await page.request.get(base + "/api/studio/1")).json()).token);
@@ -977,20 +972,9 @@ try {
 	assert.equal((await page.request.get(base + "/api" + otherPath + "/preview")).status(), 404);
 	const writerPage = await browser.newPage();
 	await writerPage.goto(base + "/account/login");
-	await writerPage.getByLabel("账号", { exact: true }).fill("writer");
-	await writerPage.getByLabel("密码").fill("writer-test");
-	await writerPage.getByRole("button", { name: "确认" }).click();
+	await submitLogin(writerPage, "writer", "writer-test");
 	await writerPage.waitForURL(base + "/");
 	assert.equal((await writerPage.request.get(base + "/api/studio/1")).status(), 403);
 	assert.equal((await writerPage.request.get(base + "/api/studio/1/points/1/in?rev=1")).status(), 403);
 	await writerPage.close();
-	console.log(
-		"PASS studio exit, cross-editor retention, conflicts, atomic verify and retries, latest report binding and pinned consumers",
-	);
-} finally {
-	await browser.close();
-	server.closeAllConnections();
-	server.close();
-	db.close();
-	rmSync(home, { recursive: true, force: true });
-}
+});
